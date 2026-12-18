@@ -129,3 +129,20 @@ test('isReviewer matches agent types that end in reviewer', () => {
   for (const t of ['code-reviewer', 'security-reviewer', 'caveman:cavecrew-reviewer']) assert.ok(lib.isReviewer(t), t);
   for (const t of ['general-purpose', 'Explore', undefined]) assert.ok(!lib.isReviewer(t), String(t));
 });
+
+test('briefPathIn finds a brief path in a prompt and expands ~', () => {
+  const lib = freshLib(mkTmpConfig());
+  assert.strictEqual(lib.briefPathIn('Read `/runs/p/2026-12-18-x/brief-4.md` and do it.'), '/runs/p/2026-12-18-x/brief-4.md');
+  assert.strictEqual(lib.briefPathIn('Read ~/.claude/delegate/runs/p/r/brief-2.md'), path.join(require('os').homedir(), '.claude/delegate/runs/p/r/brief-2.md'));
+  assert.strictEqual(lib.briefPathIn('review src/auth'), null);
+  assert.strictEqual(lib.briefPathIn(undefined), null);
+});
+
+test('briefLinks reads the Reviews and Retry of lines, null when a line is absent', () => {
+  const lib = freshLib(mkTmpConfig());
+  assert.deepStrictEqual(lib.briefLinks('# Brief\n\n**Reviews:** brief-1, brief-3\n\n**Requirements:** x'), { reviews: [1, 3], retry_of: null });
+  assert.deepStrictEqual(lib.briefLinks('**Retry of:** brief-4 (its H1 and M2)\n'), { reviews: null, retry_of: 4 });
+  assert.deepStrictEqual(lib.briefLinks('**Reviews:** whole branch\n'), { reviews: [], retry_of: null });
+  assert.deepStrictEqual(lib.briefLinks('**Reviews:** <review briefs only: brief-<n> names>\n**Retry of:** <fix-round briefs only: brief-<n>>\n'), { reviews: null, retry_of: null }, 'an unfilled placeholder is an absent line');
+  assert.deepStrictEqual(lib.briefLinks('Fix what report-4.md lists.'), { reviews: null, retry_of: null });
+});

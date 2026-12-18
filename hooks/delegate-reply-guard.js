@@ -4,51 +4,21 @@
 // A review asked for the REVIEW line is sent back once without it: fix rounds and
 // `delegate report` read that line, and a prose rule alone never held it.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const lib = require('./delegate-lib');
+const { firstPrompt } = require('./delegate-transcript');
 
 const MAX_LINES = 15;
 const MAX_CHARS = 2000;
 const REVIEW_ASK = 'REVIEW verdict=';
 const REVIEW_FORMAT = '`REVIEW verdict=<approve|fix|block> C=<n> H=<n> M=<n> L=<n>`';
-const HEAD_BYTES = 256 * 1024;
-const BRIEF_PATH = /[^\s`'"()]*brief-\d+\.md/;
-
-function head(file) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const buf = Buffer.alloc(HEAD_BYTES);
-    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, HEAD_BYTES, 0));
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function firstPrompt(transcript) {
-  for (const line of head(transcript).split('\n')) {
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (entry.type !== 'user' || !entry.message) continue;
-    const { content } = entry.message;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) return content.filter((part) => part && part.type === 'text').map((part) => part.text).join('\n');
-  }
-  return '';
-}
 
 function askedForReviewLine(transcript) {
   if (!transcript || !fs.existsSync(transcript)) return false;
   const prompt = firstPrompt(transcript);
   if (prompt.includes(REVIEW_ASK)) return true;
-  const brief = BRIEF_PATH.exec(prompt);
-  if (!brief) return false;
-  const file = brief[0].replace(/^~(?=\/)/, os.homedir());
-  return fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(REVIEW_ASK);
+  const file = lib.briefPathIn(prompt);
+  return Boolean(file) && fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(REVIEW_ASK);
 }
 
 lib.runHook('delegate-reply-guard', (p) => {

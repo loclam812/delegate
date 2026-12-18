@@ -5,6 +5,7 @@
 // A spawn past it is counted by PostToolUse, the only sign that the user allowed it.
 // It also appends the report contract to a prompt that lacks one, so a reviewer's
 // full findings land in a file instead of in the parent's context.
+const fs = require('fs');
 const path = require('path');
 const lib = require('./delegate-lib');
 
@@ -34,6 +35,22 @@ function withReportContract(input, sessionId) {
     + 'Then reply in 10 lines or fewer: status, finding counts by severity (reviews) or files changed (edits), '
     + 'concerns, and the report path. Do not paste the findings into the reply.';
   return { ...input, prompt: `${prompt}\n\n${contract}` };
+}
+
+// `delegate report` links a review to the work it reviews through this line, so a review
+// brief without it is reminded; the spawn still runs.
+function reviewsReminder(input, cwd) {
+  const found = lib.briefPathIn(input.prompt);
+  if (!found) return null;
+  let text;
+  try {
+    text = fs.readFileSync(path.resolve(cwd || process.cwd(), found), 'utf8');
+  } catch {
+    return null;
+  }
+  if (!text.includes('REVIEW verdict=') || lib.briefLinks(text).reviews) return null;
+  return 'delegate guard (warn): this review brief has no `**Reviews:** brief-<n>, …` line naming the briefs whose work it reviews '
+    + '(`**Reviews:** whole branch` for a final review). Add it to this brief now: `delegate report` reads the brief file to link the review to that work.';
 }
 
 const LOCATORS = new Set(['Explore', 'caveman:cavecrew-investigator']);
@@ -105,9 +122,11 @@ lib.runHook('delegate-guard', (p) => {
   if (modelOut && modelOut.hookSpecificOutput.permissionDecision === 'deny') return modelOut;
   const askOut = config.backstop && p.session_id ? backstop(p.session_id, p.tool_use_id, config) : null;
   const updatedInput = withReportContract(input, p.session_id);
-  if (!askOut && !modelOut && !updatedInput) return null;
+  const reminder = reviewsReminder(input, p.cwd);
+  if (!askOut && !modelOut && !updatedInput && !reminder) return null;
   const out = { ...(modelOut || {}).hookSpecificOutput, ...(askOut || {}).hookSpecificOutput, hookEventName: 'PreToolUse' };
   const context = [modelOut, askOut].filter(Boolean).map((o) => o.hookSpecificOutput.additionalContext).filter(Boolean);
+  if (reminder) context.push(reminder);
   if (context.length) out.additionalContext = context.join('\n');
   if (updatedInput) {
     out.updatedInput = updatedInput;

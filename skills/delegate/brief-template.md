@@ -2,6 +2,10 @@
 
 **Where this fits:** <one line>
 
+**Reviews:** <review and re-review briefs only: the briefs whose work this reviews, as `brief-<n>` names; `whole branch` for a final review>
+
+**Retry of:** <fix-round briefs only: the review brief whose findings this fixes, as `brief-<n>`>
+
 **Requirements:** <the exact change: files, code or recipe, values to use verbatim>
 
 **Project constraints:** <pointers from the adapter's Gates and Trap pointers, as paths — never copies>

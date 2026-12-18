@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const lib = require('./delegate-lib');
-const { usageOf } = require('./delegate-transcript');
+const { usageOf, firstPrompt } = require('./delegate-transcript');
 
 // $ per million tokens. Longest prefix first: claude-opus-5-5 must not fall into claude-opus-5.
 const PRICES = [
@@ -59,6 +59,12 @@ function mergeByAgent(lines) {
       loose.push({ ...l, origin: l.origin || 'unrouted' });
       continue;
     }
+    if (l.source === 'send_message') {
+      // A SendMessage to a session or teammate name matches no spawned agent and is dropped.
+      const resumed = byId.get(l.agent_id);
+      if (resumed) resumed.resumes = (resumed.resumes || 0) + 1;
+      continue;
+    }
     const r = byId.get(l.agent_id) || { agent_id: l.agent_id, origin: 'unrouted', model: null, tokens: null, reply_chars: null, parse_error: null, metricsFrom: null };
     r.ts = r.ts || l.ts;
     r.project = r.project || l.project;
@@ -69,12 +75,15 @@ function mergeByAgent(lines) {
       r.origin = l.origin || r.origin;
       if (isFullId(l.model) || !r.model) r.model = l.model;
       if (l.tokens && r.metricsFrom !== 'transcript') { takeMetrics(r, l); r.metricsFrom = 'post_tool'; }
+      if (l.brief) Object.assign(r, { brief: l.brief, reviews: l.reviews ?? null, retry_of: l.retry_of ?? null });
     } else {
       if (!isFullId(r.model) && l.model) r.model = l.model;
       if (l.tokens) { takeMetrics(r, l); r.metricsFrom = 'transcript'; }
       r.reply_chars = l.reply_chars ?? null;
       r.parse_error = l.parse_error ?? null;
       r.review = l.review ?? null;
+      // A resumed reviewer stops again with a later verdict; the first one judges the work as handed in.
+      if (l.review && !r.first_review) r.first_review = l.review;
     }
     byId.set(l.agent_id, r);
   }
@@ -187,6 +196,91 @@ function reviewValueLines(recs, triage) {
   });
 }
 
+const readText = (file) => {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+// Links come from the brief's `**Reviews:**` / `**Retry of:**` lines, logged at spawn or added to
+// the brief later. A brief without them is read for the report-N.md / brief-N.md names its prose
+// cites: cited by a review, they are the work it reviews; cited by other work, a review's number
+// marks a fix round. A citation of the agent's own number resolves to itself, which links nothing.
+function firstPass(recs, read = readText) {
+  const byBrief = new Map();
+  for (const r of recs.filter((x) => x.brief)) byBrief.set(r.brief, [...(byBrief.get(r.brief) || []), r]);
+  const at = (r, n) => byBrief.get(path.join(path.dirname(r.brief), `brief-${n}.md`)) || [];
+  // The `[delegate:<slug>]` tag names the run, not the role: a run named review-x has implementers too.
+  const isReview = (r) => Boolean(r.first_review) || lib.isReviewer(r.agent_type)
+    || /review|audit/i.test((r.description || '').replace(/^\[delegate:[^\]]*\]\s*/, ''));
+  const linksOf = (r) => {
+    if (Array.isArray(r.reviews) || r.retry_of != null) return { reviews: r.reviews || [], retry: r.retry_of != null, source: 'structured' };
+    const text = read(r.brief);
+    if (!text) return null;
+    const declared = lib.briefLinks(text);
+    if (declared.reviews || declared.retry_of != null) return { reviews: declared.reviews || [], retry: declared.retry_of != null, source: 'structured' };
+    const cited = [...new Set([...text.matchAll(/(?<![\w-])(?:report|brief)-(\d+)\.md/g)].map((m) => +m[1]))];
+    return { reviews: cited, retry: cited.some((n) => at(r, n).some(isReview)), source: 'inferred' };
+  };
+  const firstReview = new Map();
+  const retries = new Set();
+  for (const r of recs.filter((x) => x.brief)) {
+    const links = linksOf(r);
+    if (!links) continue;
+    if (!isReview(r)) {
+      if (links.retry) retries.add(r.agent_id);
+      continue;
+    }
+    // shortcut: two reviews of one round (code + security in parallel) resolve to whichever logged first; group by round if that pattern grows.
+    for (const work of links.reviews.flatMap((n) => at(r, n)).filter((x) => !isReview(x))) {
+      const prev = firstReview.get(work.agent_id);
+      if (!prev || (r.ts || '') < prev.ts) firstReview.set(work.agent_id, { work, ts: r.ts || '', verdict: r.first_review ? r.first_review.verdict : null, source: links.source });
+    }
+  }
+  const tiers = new Map();
+  for (const { work, verdict, source } of firstReview.values()) {
+    if (retries.has(work.agent_id)) continue;
+    const family = familyOf(work.model);
+    const t = tiers.get(family) || { n: 0, approve: 0, fix: 0, block: 0, structured: 0, inferred: 0, noLine: 0 };
+    t[source] += 1;
+    // A later review must not stand in for a first one that gave no verdict.
+    if (!verdict) {
+      t.noLine += 1;
+    } else {
+      t.n += 1;
+      t[verdict] += 1;
+    }
+    tiers.set(family, t);
+  }
+  return tiers;
+}
+
+function firstPassLines(recs) {
+  const tiers = [...firstPass(recs).entries()].sort((a, b) => b[1].n - a[1].n);
+  if (!tiers.length) return ['- no review linked to an implementer yet'];
+  return tiers.map(([family, t]) => `- ${family}: ${t.approve}/${t.n} approved on first review (${t.n ? `${Math.round((t.approve / t.n) * 100)}%` : 'n/a'}), `
+    + `fix ${t.fix}, block ${t.block}; links ${t.structured} declared, ${t.inferred} inferred`
+    + `${t.noLine ? `; ${t.noLine} more whose first review has no REVIEW line` : ''}`);
+}
+
+// Spawns logged before the brief was recorded: the brief path is in the subagent's first prompt.
+function briefsFromTranscripts(recs, projectsDir) {
+  const missing = new Map(recs.filter((r) => !r.brief && isDelegate(r)).map((r) => [`agent-${r.agent_id}.jsonl`, r]));
+  if (!missing.size) return;
+  for (const file of walkJsonl(projectsDir)) {
+    const r = missing.get(path.basename(file));
+    if (!r) continue;
+    try {
+      const brief = lib.briefPathIn(firstPrompt(file));
+      if (brief) r.brief = brief;
+    } catch {
+      // An unreadable transcript leaves the spawn unlinked.
+    }
+  }
+}
+
 function group(records, key) {
   const m = new Map();
   for (const r of records) {
@@ -267,6 +361,8 @@ function buildReport(records, info) {
   group(recs.filter((r) => r.roleKey), 'roleKey').forEach((e) => out.push(medianLine(e)));
   out.push('', '## Review value (REVIEW lines from replies, triage lines from run ledgers)');
   out.push(...reviewValueLines(nonInternal, info.triage || new Map()));
+  out.push('', '## First review of implementer work (approve on first review, per implementer tier; fix rounds left out)');
+  out.push(...firstPassLines(nonInternal));
   const parseErrors = nonInternal.filter((r) => r.parse_error).length;
   const unroutedCost = group(recs, 'originKind').find(([k]) => k === 'unrouted');
   const total = recs.reduce((s, r) => s + (costOf(r) || 0), 0);
@@ -440,6 +536,7 @@ function main(argv) {
   const days = Number((argv.find((a) => a.startsWith('--days=')) || '--days=30').split('=')[1]);
   const cutoff = Date.now() - days * DAY_MS;
   const records = mergeByAgent(readLog().filter((l) => Date.parse(l.ts) >= cutoff));
+  briefsFromTranscripts(records, path.join(lib.configDir(), 'projects'));
   const stateDir = path.join(lib.delegateDir(), 'state');
   const backstopSessions = countGrownSessions(stateDir, lib.readConfig());
   const removed = argv.includes('--no-cleanup') ? 0 : cleanupState(stateDir, Date.now());
@@ -450,4 +547,4 @@ function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = { priceFor, costOf, mergeByAgent, roleOf, parseTriageLine, readTriage, cleanupState, buildReport, compareUsage, main };
+module.exports = { priceFor, costOf, mergeByAgent, roleOf, firstPass, briefsFromTranscripts, parseTriageLine, readTriage, cleanupState, buildReport, compareUsage, main };
