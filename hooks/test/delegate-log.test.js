@@ -135,3 +135,61 @@ test('PostToolUse(Agent) without an agent id writes nothing', () => {
   runNode(HOOK, JSON.stringify(payload), { CLAUDE_CONFIG_DIR: dir });
   assert.strictEqual(readLog(dir).length, 0);
 });
+
+test('PostToolUse(Agent) records the brief path and the links that brief declares', () => {
+  const dir = mkTmpConfig();
+  const run = path.join(dir, 'runs', 'p', '2026-12-18-x');
+  fs.mkdirSync(run, { recursive: true });
+  fs.writeFileSync(path.join(run, 'brief-4.md'), '# Brief\n\n**Reviews:** brief-1, brief-2\n');
+  fs.writeFileSync(path.join(run, 'brief-5.md'), '# Brief\n\n**Retry of:** brief-4\n');
+  const send = (id, n) => runNode(HOOK, JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', session_id: 's1', cwd: dir,
+    tool_input: { description: '[delegate:x] t', prompt: `Read ${path.join(run, `brief-${n}.md`)} and do it.`, subagent_type: 'general-purpose', model: 'sonnet' },
+    tool_response: { agentId: id } }), { CLAUDE_CONFIG_DIR: dir });
+  send('r4', 4);
+  send('i5', 5);
+  send('i9', 9);
+  const lines = readLog(dir);
+  const byId = (id) => lines.find((l) => l.agent_id === id);
+  assert.strictEqual(byId('r4').brief, path.join(run, 'brief-4.md'));
+  assert.deepStrictEqual([byId('r4').reviews, byId('r4').retry_of], [[1, 2], null]);
+  assert.deepStrictEqual([byId('i5').reviews, byId('i5').retry_of], [null, 4]);
+  assert.strictEqual(byId('i9').brief, path.join(run, 'brief-9.md'));
+  assert.deepStrictEqual([byId('i9').reviews, byId('i9').retry_of], [null, null]);
+});
+
+test('PostToolUse(Agent) without a brief in the prompt records brief null', () => {
+  const dir = mkTmpConfig();
+  runNode(HOOK, JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', session_id: 's1', cwd: dir,
+    tool_input: { description: 'x', prompt: 'review src', subagent_type: 'code-reviewer' }, tool_response: { agentId: 'a8' } }), { CLAUDE_CONFIG_DIR: dir });
+  const [line] = readLog(dir);
+  assert.strictEqual(line.brief, null);
+});
+
+test('PostToolUse(SendMessage) logs a resume of the agent it was sent to', () => {
+  const dir = mkTmpConfig();
+  runNode(HOOK, JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'SendMessage', session_id: 's1', cwd: dir,
+    tool_input: { to: 'a3', message: 'fix the H1' }, tool_response: {} }), { CLAUDE_CONFIG_DIR: dir });
+  runNode(HOOK, JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'SendMessage', session_id: 's1', cwd: dir,
+    tool_input: { message: 'no recipient' }, tool_response: {} }), { CLAUDE_CONFIG_DIR: dir });
+  const lines = readLog(dir);
+  assert.strictEqual(lines.length, 1);
+  assert.strictEqual(lines[0].agent_id, 'a3');
+  assert.strictEqual(lines[0].source, 'send_message');
+  assert.strictEqual(lines[0].session, 's1');
+});
+
+test('hooks.json runs the log after a SendMessage call', () => {
+  const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'hooks.json'), 'utf8')).hooks;
+  const post = hooks.PostToolUse.find((entry) => entry.matcher === 'SendMessage');
+  assert.ok(post && post.hooks.some((h) => h.command.includes('delegate-log.js')));
+});
+
+test('PostToolUse(Agent) still logs the spawn when its brief cannot be read', () => {
+  const dir = mkTmpConfig();
+  const brief = path.join(dir, 'brief-1.md');
+  fs.mkdirSync(brief);
+  runNode(HOOK, JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Agent', session_id: 's1', cwd: dir,
+    tool_input: { description: 'x', prompt: `Read ${brief}`, subagent_type: 'general-purpose' }, tool_response: { agentId: 'a9' } }), { CLAUDE_CONFIG_DIR: dir });
+  const [line] = readLog(dir);
+  assert.deepStrictEqual([line.agent_id, line.brief, line.reviews], ['a9', brief, null]);
+});

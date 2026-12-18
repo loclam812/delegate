@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// SubagentStop and PostToolUse(Agent) → usage lines in the delegation log.
+// SubagentStop, PostToolUse(Agent) and PostToolUse(SendMessage) → lines in the delegation log.
 // delegate-report.js merges the two by agent_id (origin from post_tool, metrics from either).
 const fs = require('fs');
+const path = require('path');
 const lib = require('./delegate-lib');
 const { parseTranscriptUsage, usageOf } = require('./delegate-transcript');
 
@@ -38,6 +39,18 @@ function fromSubagentStop(p) {
   };
 }
 
+function briefFields(prompt, cwd) {
+  const found = lib.briefPathIn(prompt);
+  if (!found) return { brief: null, reviews: null, retry_of: null };
+  const brief = path.resolve(cwd || process.cwd(), found);
+  try {
+    return { brief, ...lib.briefLinks(fs.readFileSync(brief, 'utf8')) };
+  } catch {
+    // An unreadable brief must not cost the spawn its usage line.
+    return { brief, reviews: null, retry_of: null };
+  }
+}
+
 function fromPostTool(p) {
   const r = p.tool_response || {};
   const input = p.tool_input || {};
@@ -55,9 +68,16 @@ function fromPostTool(p) {
     tool_uses: hasMetrics ? (r.totalToolUseCount ?? null) : null,
     duration_ms: hasMetrics ? (r.totalDurationMs ?? null) : null,
     reply_chars: null,
+    ...briefFields(input.prompt, p.cwd),
     source: 'post_tool',
     parse_error: null,
   };
+}
+
+// A SendMessage resumes an agent for another round under the same agent_id.
+function fromSendMessage(p) {
+  const to = (p.tool_input || {}).to;
+  return to ? { ...common(p), agent_id: to, source: 'send_message' } : null;
 }
 
 const isSubagentStop = (p) => p.hook_event_name === 'SubagentStop' || (!p.tool_name && 'agent_transcript_path' in p);
@@ -67,7 +87,9 @@ const isHarnessInternal = (p) => isSubagentStop(p) && !p.agent_type
 
 lib.runHook('delegate-log', (p) => {
   if (isHarnessInternal(p)) return null;
-  const line = isSubagentStop(p) ? fromSubagentStop(p) : fromPostTool(p);
+  let line;
+  if (isSubagentStop(p)) line = fromSubagentStop(p);
+  else line = p.tool_name === 'SendMessage' ? fromSendMessage(p) : fromPostTool(p);
   if (line) lib.appendJsonl(lib.logPath(), line);
   return null;
 });

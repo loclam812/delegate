@@ -32,6 +32,28 @@ function parseReviewLine(text) {
   return m ? { verdict: m[1], C: +m[2], H: +m[3], M: +m[4], L: +m[5] } : null;
 }
 
+// A delegate prompt carries its brief's path; the brief may declare which briefs' work it
+// reviews (`**Reviews:** brief-1, brief-3`) and which review a fix round answers (`**Retry of:** brief-4`).
+const BRIEF_PATH = /[^\s`'"()]*brief-\d+\.md/;
+const briefNumbers = (text) => [...text.matchAll(/brief-(\d+)/g)].map((m) => +m[1]);
+
+function briefPathIn(text) {
+  const m = BRIEF_PATH.exec(typeof text === 'string' ? text : '');
+  return m ? m[0].replace(/^~(?=\/)/, os.homedir()) : null;
+}
+
+// An unfilled template placeholder (`<…>`) counts as an absent line.
+function linkLine(text, label) {
+  const m = new RegExp(`^\\*\\*${label}:\\*\\*\\s*(.*)$`, 'm').exec(text);
+  return m && !m[1].startsWith('<') ? m[1] : null;
+}
+
+function briefLinks(text) {
+  const reviews = linkLine(text, 'Reviews');
+  const retry = linkLine(text, 'Retry of');
+  return { reviews: reviews === null ? null : briefNumbers(reviews), retry_of: retry === null ? null : (briefNumbers(retry)[0] ?? null) };
+}
+
 function readConfig() {
   try {
     return { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(path.join(delegateDir(), 'config.json'), 'utf8')) };
@@ -147,7 +169,7 @@ async function runHook(name, handler) {
 }
 
 module.exports = {
-  configDir, delegateDir, logPath, statePath, isOff, sanitize, reportsDir, REPORT_EXEMPT, isReviewer, parseReviewLine,
+  configDir, delegateDir, logPath, statePath, isOff, sanitize, reportsDir, REPORT_EXEMPT, isReviewer, parseReviewLine, briefPathIn, briefLinks,
   readConfig, logError, appendJsonl,
   withLock, readState, writeState, originOf, projectSlug, preToolDecision, preToolContext, runHook,
 };

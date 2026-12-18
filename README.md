@@ -7,10 +7,10 @@ role, and asks before a large fan-out. Hooks back it up:
 | Hook | Event | Does |
 |---|---|---|
 | `delegate-session-start.js` | SessionStart | tells the model to invoke the skill when execution starts |
-| `delegate-guard.js` | PreToolUse, PostToolUse `Agent\|Task` | warns on (or denies) an Agent call without `model` or a locator off haiku, reminds on a missing `effort`; optional spawn backstop |
+| `delegate-guard.js` | PreToolUse, PostToolUse `Agent\|Task` | warns on (or denies) an Agent call without `model` or a locator off haiku, reminds on a missing `effort` and on a review brief without its `**Reviews:**` line; optional spawn backstop |
 | `delegate-state-guard.js` | PreToolUse `Write\|Edit\|MultiEdit\|Bash` | denies writes to `~/.claude/delegate/state/`, `config.json`, `off` or the whole directory (reads and copies out pass), so only the hooks and the user move the spawn allowance; `runs/` and `projects/` stay writable. Shell commands are checked by their text, so a path built in pieces (`cd ~/.claude && touch delegate/off`) is not seen |
 | `delegate-git-guard.js` | PreToolUse `Bash` | denies a subagent `git` add, commit, push, pull, reset, rebase, merge, cherry-pick, revert, restore, clean, checkout, switch, am, rm, mv, update-index, update-ref, symbolic-ref, bisect, and the writing forms of stash, tag, branch and worktree; git run through an alias or a script is not seen |
-| `delegate-log.js` | PostToolUse `Agent\|Task`, SubagentStop | logs each subagent's usage to `~/.claude/delegation-log.jsonl` |
+| `delegate-log.js` | PostToolUse `Agent\|Task`, PostToolUse `SendMessage`, SubagentStop | logs each subagent's usage, its brief and the briefs that brief reviews or retries, and each SendMessage resume to `~/.claude/delegation-log.jsonl` |
 | `delegate-approval.js` | PostToolUse `AskUserQuestion` | grants the spawn budget when the user picks `Approve [delegate-approve:N]` |
 | `delegate-reply-guard.js` | SubagentStop | sends a reply back once when it is over 15 lines / 2000 chars (move it into a report file) or when its brief asked for the `REVIEW verdict=` line and it has none |
 
@@ -56,7 +56,10 @@ To switch every hook off without uninstalling: `touch ~/.claude/delegate/off`.
 ## Use
 
 The skill fires on its own when execution starts. To force it, type `/delegate:delegate`.
-For the cost report, ask for "delegate report".
+For the cost report, ask for "delegate report". Besides cost, it prints how often each
+implementer tier is approved on its first review, linking a review to the work it reviews by the
+`**Reviews:**` line of its brief; for older briefs without that line it reads the `report-N.md` /
+`brief-N.md` names the brief cites and marks those links as inferred.
 
 The cost table in `SKILL.md` holds the author's medians. Once `delegate report` has 5 or more runs
 for a role and model, the skill uses your medians instead.

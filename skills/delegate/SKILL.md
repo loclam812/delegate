@@ -142,6 +142,11 @@ allowed at its backstop prompt has run. Never write `~/.claude/delegate/state/` 
   holds no CRITICAL, HIGH or MEDIUM finding, each fix checked by a scoped re-review; mark the
   task `complete` in the ledger. After the last task, one final whole-branch review.
 - **Review:** follow the tier table. A review is an `Agent` with a brief like any other task.
+  - Every review and re-review brief names the work it reviews in its `**Reviews:**` line
+    (`brief-1, brief-3`, or `whole branch`), and a fix round spawned as a new agent names the
+    review it answers in `**Retry of:** brief-<n>`; a fix sent by SendMessage needs neither.
+    `delegate report` links each review to that work with these lines, to print how often an
+    implementer tier is approved on its first review; the guard reminds a review brief without one.
   - Every review and re-review brief asks for this line in the reply:
     `REVIEW verdict=<approve|fix|block> C=<n> H=<n> M=<n> L=<n>`. The reply guard sends a reply
     without it back once; one that still lacks it shows up in `delegate report` as a missing REVIEW line.

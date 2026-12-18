@@ -50,4 +50,33 @@ function parseTranscriptUsage(file) {
   return { model, tokens, tool_uses: toolUses, duration_ms: first !== null ? last - first : null };
 }
 
-module.exports = { parseTranscriptUsage, usageOf };
+const HEAD_BYTES = 256 * 1024;
+
+function head(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(HEAD_BYTES);
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, HEAD_BYTES, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// The prompt the subagent was spawned with: the first user entry of its transcript.
+function firstPrompt(transcript) {
+  for (const line of head(transcript).split('\n')) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entry.type !== 'user' || !entry.message) continue;
+    const { content } = entry.message;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) return content.filter((part) => part && part.type === 'text').map((part) => part.text).join('\n');
+  }
+  return '';
+}
+
+module.exports = { parseTranscriptUsage, usageOf, firstPrompt };

@@ -279,3 +279,132 @@ test('buildReport says n/a per fixed finding when nothing was triaged', () => {
   const text = r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
   assert.match(text, /^- general-purpose sonnet: 1 reviews, \$1\.00, REVIEW line 0\/1: C0 H0 M0 L0; no triage$/m);
 });
+
+test('mergeByAgent keeps the first REVIEW verdict, the brief links and SendMessage resumes', () => {
+  const r = load(mkTmpConfig());
+  const [m] = r.mergeByAgent([
+    { agent_id: 'a1', source: 'post_tool', origin: 'delegate:t', model: 'opus', tokens: null, brief: '/run/brief-4.md', reviews: [1], retry_of: null },
+    { agent_id: 'a1', source: 'transcript', model: 'claude-opus-5-5', tokens: tok({ out: 1 }), review: null },
+    { agent_id: 'a1', source: 'transcript', model: 'claude-opus-5-5', tokens: tok({ out: 2 }), review: { verdict: 'fix', C: 0, H: 1, M: 0, L: 0 } },
+    { agent_id: 'a1', source: 'send_message', session: 's' },
+    { agent_id: 'a1', source: 'transcript', model: 'claude-opus-5-5', tokens: tok({ out: 3 }), review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } },
+    { agent_id: 'someone-else', source: 'send_message', session: 's' },
+  ]);
+  assert.strictEqual(m.first_review.verdict, 'fix');
+  assert.strictEqual(m.review.verdict, 'approve');
+  assert.strictEqual(m.resumes, 1);
+  assert.deepStrictEqual([m.brief, m.reviews, m.retry_of], ['/run/brief-4.md', [1], null]);
+  assert.strictEqual(r.mergeByAgent([{ agent_id: 'x', source: 'send_message' }]).length, 0);
+});
+
+const agent = (id, n, run, extra) => ({ agent_id: id, ts: `2026-12-18T10:0${n}:00Z`, origin: 'delegate:t', session: 's', project: 'p', agent_type: 'general-purpose', description: `[delegate:t] implement ${id}`, model: 'claude-sonnet-5-5', tokens: tok({ out: 1 }), brief: path.join(run, `brief-${n}.md`), ...extra });
+const reviewer = (id, n, run, verdict, extra) => agent(id, n, run, { agent_type: 'code-reviewer', description: `[delegate:t] review ${id}`, model: 'claude-opus-5-5', first_review: { verdict, C: 0, H: 0, M: 0, L: 0 }, ...extra });
+
+test('firstPass links a review to its implementers through the declared Reviews line', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-18-x';
+  const recs = [
+    agent('i1', 1, run, { reviews: null, retry_of: null }),
+    agent('i2', 2, run, { reviews: null, retry_of: null, model: 'claude-haiku-5-5' }),
+    reviewer('r3', 3, run, 'fix', { reviews: [1, 2], retry_of: null }),
+    agent('i4', 4, run, { reviews: null, retry_of: 3 }),
+    reviewer('r5', 5, run, 'approve', { reviews: [4], retry_of: null }),
+    reviewer('r6', 6, run, 'approve', { reviews: [1], retry_of: null }),
+  ];
+  const fp = r.firstPass(recs, () => null);
+  assert.deepStrictEqual(fp.get('sonnet'), { n: 1, approve: 0, fix: 1, block: 0, structured: 1, inferred: 0, noLine: 0 });
+  assert.deepStrictEqual(fp.get('haiku'), { n: 1, approve: 0, fix: 1, block: 0, structured: 1, inferred: 0, noLine: 0 });
+});
+
+test('firstPass falls back to the report and brief names a brief cites when it declares no links', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-18-y';
+  const texts = {
+    'brief-3.md': 'Review the work in report-1.md and report-2.md. REVIEW verdict=',
+    'brief-4.md': 'Fix each finding in report-3.md.',
+    'brief-5.md': 'Check that each finding of report-3.md is fixed, per report-4.md.',
+  };
+  const recs = [
+    agent('i1', 1, run), agent('i2', 2, run),
+    reviewer('r3', 3, run, 'approve'),
+    agent('i4', 4, run),
+    reviewer('r5', 5, run, 'fix'),
+  ];
+  const fp = r.firstPass(recs, (file) => texts[path.basename(file)] ?? null);
+  assert.deepStrictEqual(fp.get('sonnet'), { n: 2, approve: 2, fix: 0, block: 0, structured: 0, inferred: 2, noLine: 0 });
+  assert.deepStrictEqual([...fp.keys()], ['sonnet'], 'a review cited by a re-review is not implementer work');
+});
+
+test('buildReport prints the first-review approve rate per implementer tier', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const run = path.join(dir, 'runs', 'p', '2026-12-18-z');
+  fs.mkdirSync(run, { recursive: true });
+  const recs = [agent('i1', 1, run), agent('i2', 2, run), reviewer('r3', 3, run, 'fix', { reviews: [1] }), reviewer('r4', 4, run, 'approve', { reviews: [2] })];
+  const text = r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(text, /^- sonnet: 1\/2 approved on first review \(50%\), fix 1, block 0; links 2 declared, 0 inferred$/m);
+  const empty = r.buildReport([], { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(empty, /## First review of implementer work[^\n]*\n- no review linked to an implementer yet/);
+});
+
+test('briefsFromTranscripts fills a missing brief from the first prompt of the subagent transcript', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const subs = path.join(dir, 'projects', '-x', 'sess', 'subagents');
+  fs.mkdirSync(subs, { recursive: true });
+  fs.writeFileSync(path.join(subs, 'agent-a1.jsonl'), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Read /runs/p/r/brief-3.md and do it.' } })}\n`);
+  const recs = [
+    { agent_id: 'a1', origin: 'delegate:t' },
+    { agent_id: 'a2', origin: 'delegate:t' },
+    { agent_id: 'a3', origin: 'delegate:t', brief: '/kept/brief-1.md' },
+  ];
+  r.briefsFromTranscripts(recs, path.join(dir, 'projects'));
+  assert.deepStrictEqual(recs.map((x) => x.brief), ['/runs/p/r/brief-3.md', undefined, '/kept/brief-1.md']);
+});
+
+test('firstPass ignores the delegate slug, so a run named review-x still has implementers', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-18-s';
+  const recs = [agent('i1', 1, run, { description: '[delegate:review-linkage] implement log fields' }),
+    reviewer('r2', 2, run, 'approve', { description: '[delegate:review-linkage] review task 1', reviews: [1] })];
+  assert.deepStrictEqual(r.firstPass(recs, () => null).get('sonnet'), { n: 1, approve: 1, fix: 0, block: 0, structured: 1, inferred: 0, noLine: 0 });
+});
+
+test('firstPass reads prefixed brief names and cites a report only at a name boundary', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-18-w';
+  const texts = { 'review-brief-3.md': 'Review report-3.md; the earlier review-report-1.md is context only.' };
+  const recs = [agent('i1', 1, run), agent('i3', 3, run),
+    reviewer('r9', 9, run, 'approve', { brief: path.join(run, 'review-brief-3.md') })];
+  const fp = r.firstPass(recs, (file) => texts[path.basename(file)] ?? null);
+  assert.deepStrictEqual(fp.get('sonnet'), { n: 1, approve: 1, fix: 0, block: 0, structured: 0, inferred: 1, noLine: 0 });
+});
+
+test('firstPass takes the earliest review even without a REVIEW line, and leaves that work out of the rate', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-18-v';
+  const recs = [agent('i1', 1, run),
+    reviewer('r2', 2, run, 'fix', { first_review: null, reviews: [1] }),
+    reviewer('r3', 3, run, 'approve', { reviews: [1] })];
+  assert.deepStrictEqual(r.firstPass(recs, () => null).get('sonnet'), { n: 0, approve: 0, fix: 0, block: 0, structured: 1, inferred: 0, noLine: 1 });
+  assert.match(r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 }), /^- sonnet: 0\/0 approved on first review \(n\/a\), fix 0, block 0; links 1 declared, 0 inferred; 1 more whose first review has no REVIEW line$/m);
+});
+
+test('firstPass reads a Reviews line added to the brief after the spawn was logged', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-18-u';
+  const texts = { 'brief-2.md': '**Reviews:** brief-1\n' };
+  const recs = [agent('i1', 1, run), reviewer('r2', 2, run, 'fix')];
+  assert.deepStrictEqual(r.firstPass(recs, (file) => texts[path.basename(file)] ?? null).get('sonnet'), { n: 1, approve: 0, fix: 1, block: 0, structured: 1, inferred: 0, noLine: 0 });
+});
+
+test('briefsFromTranscripts leaves spawns outside delegate alone', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const subs = path.join(dir, 'projects', '-x', 'sess', 'subagents');
+  fs.mkdirSync(subs, { recursive: true });
+  fs.writeFileSync(path.join(subs, 'agent-a4.jsonl'), `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Read /runs/p/r/brief-3.md' } })}\n`);
+  const recs = [{ agent_id: 'a4', origin: 'unrouted' }];
+  r.briefsFromTranscripts(recs, path.join(dir, 'projects'));
+  assert.strictEqual(recs[0].brief, undefined);
+});
