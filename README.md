@@ -60,6 +60,11 @@ For the cost report, ask for "delegate report". Besides cost, it prints how ofte
 implementer tier is approved on its first review, linking a review to the work it reviews by the
 `**Reviews:**` line of its brief; for older briefs without that line it reads the `report-N.md` /
 `brief-N.md` names the brief cites and marks those links as inferred.
+It also prints the cost per approved change: the implementer, every review of it and every fix
+round answering those reviews, until the latest review approves; a review shared by several
+changes is split between them. The final whole-branch review and its fix rounds belong to no one
+change, so their spend is printed on its own line. Fixes the main session makes itself are not in
+the log, so they are not counted.
 
 The cost table in `SKILL.md` holds the author's medians. Once `delegate report` has 5 or more runs
 for a role and model, the skill uses your medians instead.

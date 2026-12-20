@@ -208,43 +208,56 @@ const readText = (file) => {
 // the brief later. A brief without them is read for the report-N.md / brief-N.md names its prose
 // cites: cited by a review, they are the work it reviews; cited by other work, a review's number
 // marks a fix round. A citation of the agent's own number resolves to itself, which links nothing.
-function firstPass(recs, read = readText) {
+// A relative brief path (`brief-1.md`) names no run folder, so it would join unrelated runs.
+const hasRunBrief = (r) => Boolean(r.brief) && path.isAbsolute(r.brief);
+
+function linkGraph(recs, read = readText) {
+  const linked = recs.filter(hasRunBrief);
   const byBrief = new Map();
-  for (const r of recs.filter((x) => x.brief)) byBrief.set(r.brief, [...(byBrief.get(r.brief) || []), r]);
+  for (const r of linked) byBrief.set(r.brief, [...(byBrief.get(r.brief) || []), r]);
   const at = (r, n) => byBrief.get(path.join(path.dirname(r.brief), `brief-${n}.md`)) || [];
   // The `[delegate:<slug>]` tag names the run, not the role: a run named review-x has implementers too.
   const isReview = (r) => Boolean(r.first_review) || lib.isReviewer(r.agent_type)
     || /review|audit/i.test((r.description || '').replace(/^\[delegate:[^\]]*\]\s*/, ''));
+  const declared = (reviews, retryOf) => ({ reviews: reviews || [], retryOf: retryOf != null ? [retryOf] : [], source: 'structured' });
   const linksOf = (r) => {
-    if (Array.isArray(r.reviews) || r.retry_of != null) return { reviews: r.reviews || [], retry: r.retry_of != null, source: 'structured' };
+    if (Array.isArray(r.reviews) || r.retry_of != null) return declared(r.reviews, r.retry_of);
     const text = read(r.brief);
     if (!text) return null;
-    const declared = lib.briefLinks(text);
-    if (declared.reviews || declared.retry_of != null) return { reviews: declared.reviews || [], retry: declared.retry_of != null, source: 'structured' };
+    const lines = lib.briefLinks(text);
+    if (lines.reviews || lines.retry_of != null) return declared(lines.reviews, lines.retry_of);
     const cited = [...new Set([...text.matchAll(/(?<![\w-])(?:report|brief)-(\d+)\.md/g)].map((m) => +m[1]))];
-    return { reviews: cited, retry: cited.some((n) => at(r, n).some(isReview)), source: 'inferred' };
+    return { reviews: cited, retryOf: cited, source: 'inferred' };
   };
-  const firstReview = new Map();
+  const push = (m, k, v) => m.set(k, [...(m.get(k) || []), v]);
+  const reviewsOf = new Map();
+  const retriesOf = new Map();
   const retries = new Set();
-  for (const r of recs.filter((x) => x.brief)) {
+  for (const r of linked) {
     const links = linksOf(r);
     if (!links) continue;
-    if (!isReview(r)) {
-      if (links.retry) retries.add(r.agent_id);
+    if (isReview(r)) {
+      for (const work of links.reviews.flatMap((n) => at(r, n)).filter((x) => !isReview(x))) push(reviewsOf, work.agent_id, { review: r, work, source: links.source });
       continue;
     }
-    // shortcut: two reviews of one round (code + security in parallel) resolve to whichever logged first; group by round if that pattern grows.
-    for (const work of links.reviews.flatMap((n) => at(r, n)).filter((x) => !isReview(x))) {
-      const prev = firstReview.get(work.agent_id);
-      if (!prev || (r.ts || '') < prev.ts) firstReview.set(work.agent_id, { work, ts: r.ts || '', verdict: r.first_review ? r.first_review.verdict : null, source: links.source });
-    }
+    const answered = links.retryOf.flatMap((n) => at(r, n)).filter(isReview);
+    if (answered.length || (links.source === 'structured' && links.retryOf.length)) retries.add(r.agent_id);
+    for (const review of answered) push(retriesOf, review.agent_id, r);
   }
+  return { reviewsOf, retriesOf, retries, isReview };
+}
+
+function firstPass(recs, read = readText) {
+  const { reviewsOf, retries } = linkGraph(recs, read);
   const tiers = new Map();
-  for (const { work, verdict, source } of firstReview.values()) {
-    if (retries.has(work.agent_id)) continue;
-    const family = familyOf(work.model);
+  for (const [workId, links] of reviewsOf) {
+    if (retries.has(workId)) continue;
+    // shortcut: two reviews of one round (code + security in parallel) resolve to whichever logged first; group by round if that pattern grows.
+    const first = links.reduce((a, b) => ((b.review.ts || '') < (a.review.ts || '') ? b : a));
+    const verdict = first.review.first_review ? first.review.first_review.verdict : null;
+    const family = familyOf(first.work.model);
     const t = tiers.get(family) || { n: 0, approve: 0, fix: 0, block: 0, structured: 0, inferred: 0, noLine: 0 };
-    t[source] += 1;
+    t[first.source] += 1;
     // A later review must not stand in for a first one that gave no verdict.
     if (!verdict) {
       t.noLine += 1;
@@ -255,6 +268,67 @@ function firstPass(recs, read = readText) {
     tiers.set(family, t);
   }
   return tiers;
+}
+
+// A change is an implementer that is not itself a fix round, plus every review of it, every fix
+// round answering one of those reviews, their reviews, and so on; it is approved when its latest
+// review's last verdict is approve. A spawn in several changes (one review of a batch) is split
+// evenly between them. Fixes the main session makes itself cost nothing here. Reviews linked to no
+// implementer (the final whole-branch review) and the fix rounds answering them are in no change,
+// so their spend is returned apart as `outside`.
+function changeCosts(recs, read = readText) {
+  const { reviewsOf, retriesOf, retries, isReview } = linkGraph(recs, read);
+  const chains = [];
+  for (const [rootId, links] of reviewsOf) {
+    if (retries.has(rootId)) continue;
+    const members = new Map([[rootId, links[0].work]]);
+    const queue = [links[0].work];
+    while (queue.length) {
+      const x = queue.shift();
+      for (const y of [...(reviewsOf.get(x.agent_id) || []).map((l) => l.review), ...(retriesOf.get(x.agent_id) || [])]) {
+        if (!members.has(y.agent_id)) {
+          members.set(y.agent_id, y);
+          queue.push(y);
+        }
+      }
+    }
+    chains.push({ root: links[0].work, members: [...members.values()] });
+  }
+  const share = new Map();
+  for (const { members } of chains) for (const m of members) share.set(m.agent_id, (share.get(m.agent_id) || 0) + 1);
+  const tiers = new Map();
+  for (const { root, members } of chains) {
+    const family = familyOf(root.model);
+    const t = tiers.get(family) || { approved: [], rounds: [], open: 0, noLine: 0 };
+    // shortcut: parallel reviews of one round are ordered by spawn time, so a block spawned before an approve reads as approved; group by round if that pattern appears.
+    const last = members.filter(isReview).sort((a, b) => (a.ts || '').localeCompare(b.ts || '')).pop();
+    if (last && last.review && last.review.verdict === 'approve') {
+      t.approved.push(members.reduce((sum, m) => sum + (costOf(m) || 0) / share.get(m.agent_id), 0));
+      // Each fix round is checked by a re-review, a new agent or the reviewer resumed by SendMessage.
+      t.rounds.push(members.filter(isReview).reduce((sum, m) => sum + 1 + (m.resumes || 0), 0) - 1);
+    } else if (last && last.review) {
+      t.open += 1;
+    } else {
+      t.noLine += 1;
+    }
+    tiers.set(family, t);
+  }
+  const loose = recs.filter((r) => hasRunBrief(r) && (isReview(r) || retries.has(r.agent_id)) && !share.has(r.agent_id));
+  return { tiers, outside: { n: loose.length, cost: loose.reduce((sum, r) => sum + (costOf(r) || 0), 0) } };
+}
+
+function changeCostLines(recs) {
+  const { tiers: byFamily, outside } = changeCosts(recs);
+  const tiers = [...byFamily.entries()].sort((a, b) => b[1].approved.length - a[1].approved.length);
+  const outsideLine = outside.n ? [`- review and fix-round spend in no change: $${outside.cost.toFixed(2)} over ${outside.n} spawns (final whole-branch reviews, reviews linked to no implementer, and the fix rounds answering them)`] : [];
+  if (!tiers.length) return ['- no approved change linked yet', ...outsideLine];
+  return [...tiers.map(([family, t]) => {
+    const n = t.approved.length;
+    const open = `not approved: ${t.open} ending on fix or block, ${t.noLine} ending on a review with no REVIEW line`;
+    if (!n) return `- ${family}: 0 approved; ${open}`;
+    const mean = t.approved.reduce((a, b) => a + b, 0) / n;
+    return `- ${family}: ${n} approved, median $${median(t.approved).toFixed(2)} per change (mean $${mean.toFixed(2)}), median ${median(t.rounds)} fix rounds; ${open}`;
+  }), ...outsideLine];
 }
 
 function firstPassLines(recs) {
@@ -363,6 +437,8 @@ function buildReport(records, info) {
   out.push(...reviewValueLines(nonInternal, info.triage || new Map()));
   out.push('', '## First review of implementer work (approve on first review, per implementer tier; fix rounds left out)');
   out.push(...firstPassLines(nonInternal));
+  out.push('', '## Cost per approved change (implementer + its reviews + fix rounds, per implementer tier; fix rounds are the reviews after the first, re-reviews by SendMessage logged from 0.1.6; a change the main session fixed without a re-review ends on fix)');
+  out.push(...changeCostLines(nonInternal));
   const parseErrors = nonInternal.filter((r) => r.parse_error).length;
   const unroutedCost = group(recs, 'originKind').find(([k]) => k === 'unrouted');
   const total = recs.reduce((s, r) => s + (costOf(r) || 0), 0);
@@ -547,4 +623,4 @@ function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = { priceFor, costOf, mergeByAgent, roleOf, firstPass, briefsFromTranscripts, parseTriageLine, readTriage, cleanupState, buildReport, compareUsage, main };
+module.exports = { priceFor, costOf, mergeByAgent, roleOf, firstPass, changeCosts, briefsFromTranscripts, parseTriageLine, readTriage, cleanupState, buildReport, compareUsage, main };
