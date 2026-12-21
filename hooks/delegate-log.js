@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const lib = require('./delegate-lib');
-const { parseTranscriptUsage, usageOf } = require('./delegate-transcript');
+const { parseTranscriptUsage, usageOf, claimedChecks, unbackedChecks, namedReports } = require('./delegate-transcript');
 
 function common(p) {
   return {
@@ -23,6 +23,8 @@ function fromSubagentStop(p) {
   } catch (e) {
     parseError = String(e.message || e);
   }
+  const reply = typeof p.last_assistant_message === 'string' ? p.last_assistant_message : '';
+  const claims = claimedChecks(`${reply}\n${parseError ? '' : namedReports(reply, usage.written)}`);
   return {
     ...common(p),
     agent_id: p.agent_id || null,
@@ -34,6 +36,9 @@ function fromSubagentStop(p) {
     duration_ms: usage.duration_ms,
     reply_chars: typeof p.last_assistant_message === 'string' ? p.last_assistant_message.length : null,
     review: lib.parseReviewLine(p.last_assistant_message),
+    // Report only: a claim of a passed check with no matching command, to measure false alarms first.
+    claims,
+    unbacked: parseError ? null : unbackedChecks(claims, usage.commands),
     source: 'transcript',
     parse_error: parseError,
   };
