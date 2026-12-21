@@ -193,3 +193,35 @@ test('PostToolUse(Agent) still logs the spawn when its brief cannot be read', ()
   const [line] = readLog(dir);
   assert.deepStrictEqual([line.agent_id, line.brief, line.reviews], ['a9', brief, null]);
 });
+
+test('SubagentStop records the checks a reply claims and those no command backs', () => {
+  const dir = mkTmpConfig();
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'assistant', timestamp: '2026-12-21T10:00:00.000Z', message: { id: 'm1', model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }], usage: { input_tokens: 1, output_tokens: 1 } } }));
+  const send = (id, transcript, msg) => runNode(HOOK, JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 's1', cwd: dir, agent_id: id, agent_type: 'general-purpose', agent_transcript_path: transcript, last_assistant_message: msg }), { CLAUDE_CONFIG_DIR: dir });
+  send('a1', file, 'Status: DONE\nAll tests pass; tsc clean.');
+  send('a2', file, 'Status: DONE');
+  send('a3', path.join(dir, 'missing.jsonl'), 'All tests pass.');
+  const byId = (id) => readLog(dir).find((l) => l.agent_id === id);
+  assert.deepStrictEqual([byId('a1').claims, byId('a1').unbacked], [['tests', 'types'], ['types']]);
+  assert.deepStrictEqual([byId('a2').claims, byId('a2').unbacked], [[], []]);
+  assert.deepStrictEqual([byId('a3').claims, byId('a3').unbacked], [['tests'], null], 'no transcript, so nothing to check against');
+});
+
+test('SubagentStop also reads the report the agent wrote and names in its reply, not other files it names', () => {
+  const dir = mkTmpConfig();
+  const report = path.join(dir, 'report-1.md');
+  const brief = path.join(dir, 'brief-1.md');
+  fs.writeFileSync(report, '# Report\nAll tests pass and tsc is clean.\n');
+  fs.writeFileSync(brief, 'The build passes when you are done.\n');
+  const file = path.join(dir, 't.jsonl');
+  const msg = (id, content) => JSON.stringify({ type: 'assistant', timestamp: '2026-12-21T10:00:00.000Z', message: { id, model: 'claude-sonnet-5-5', content, usage: { input_tokens: 1, output_tokens: 1 } } });
+  const notes = path.join(dir, 'notes.md');
+  fs.writeFileSync(notes, 'The lint passes.\n');
+  fs.writeFileSync(file, [msg('m1', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm exec tsc --noEmit' } }]),
+    msg('m2', [{ type: 'tool_use', id: 't2', name: 'Write', input: { file_path: report, content: 'x' } }, { type: 'tool_use', id: 't3', name: 'Write', input: { file_path: notes, content: 'x' } }])].join('\n'));
+  runNode(HOOK, JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 's1', cwd: dir, agent_id: 'a1', agent_type: 'general-purpose', agent_transcript_path: file,
+    last_assistant_message: `Status: DONE\nReport: ${report}\nBrief: ${brief}` }), { CLAUDE_CONFIG_DIR: dir });
+  const [line] = readLog(dir);
+  assert.deepStrictEqual([line.claims, line.unbacked], [['tests', 'types'], ['tests']]);
+});

@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const lib = require('./delegate-lib');
-const { usageOf, firstPrompt } = require('./delegate-transcript');
+const { usageOf, firstPrompt, CHECK_NAMES } = require('./delegate-transcript');
 
 // $ per million tokens. Longest prefix first: claude-opus-5-5 must not fall into claude-opus-5.
 const PRICES = [
@@ -82,6 +82,11 @@ function mergeByAgent(lines) {
       r.reply_chars = l.reply_chars ?? null;
       r.parse_error = l.parse_error ?? null;
       r.review = l.review ?? null;
+      // A reply sent back for length is rewritten as a short pointer, so the stop that made a claim wins.
+      if ((l.claims && l.claims.length) || r.claims == null) {
+        r.claims = l.claims ?? null;
+        r.unbacked = l.unbacked ?? null;
+      }
       // A resumed reviewer stops again with a later verdict; the first one judges the work as handed in.
       if (l.review && !r.first_review) r.first_review = l.review;
     }
@@ -339,6 +344,17 @@ function firstPassLines(recs) {
     + `${t.noLine ? `; ${t.noLine} more whose first review has no REVIEW line` : ''}`);
 }
 
+function claimLines(recs) {
+  const measured = recs.filter((r) => Array.isArray(r.claims));
+  if (!measured.length) return ['- not recorded yet (log lines before 0.1.8 carry no claims)'];
+  const claimed = measured.filter((r) => r.claims.length);
+  const unbacked = claimed.filter((r) => r.unbacked && r.unbacked.length);
+  const perCheck = CHECK_NAMES.map((c) => `${c} ${unbacked.filter((r) => r.unbacked.includes(c)).length}`).join(', ');
+  return [`- ${claimed.length} of ${measured.length} measured replies claim a passed check; ${unbacked.length} claim one no Bash command ran: ${perCheck}`,
+    ...unbacked.sort((a, b) => (b.ts || '').localeCompare(a.ts || '')).slice(0, 5)
+      .map((r) => `- ${r.ts} ${r.agent_type || '?'} ${r.project} ${r.agent_id}: ${r.unbacked.join(', ')}`)];
+}
+
 // Spawns logged before the brief was recorded: the brief path is in the subagent's first prompt.
 function briefsFromTranscripts(recs, projectsDir) {
   const missing = new Map(recs.filter((r) => !r.brief && isDelegate(r)).map((r) => [`agent-${r.agent_id}.jsonl`, r]));
@@ -439,6 +455,8 @@ function buildReport(records, info) {
   out.push(...firstPassLines(nonInternal));
   out.push('', '## Cost per approved change (implementer + its reviews + fix rounds, per implementer tier; fix rounds are the reviews after the first, re-reviews by SendMessage logged from 0.1.6; a change the main session fixed without a re-review ends on fix)');
   out.push(...changeCostLines(nonInternal));
+  out.push('', '## Unbacked check claims (a reply says tests, types, build or lint passed and its transcript ran no matching Bash command; report only: sample the cases below to measure false alarms)');
+  out.push(...claimLines(nonInternal));
   const parseErrors = nonInternal.filter((r) => r.parse_error).length;
   const unroutedCost = group(recs, 'originKind').find(([k]) => k === 'unrouted');
   const total = recs.reduce((s, r) => s + (costOf(r) || 0), 0);

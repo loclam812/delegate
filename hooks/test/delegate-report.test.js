@@ -531,3 +531,27 @@ test('a declared fix round stays out of the roots even when the review it answer
   assert.strictEqual(outside.n, 2);
   assert.strictEqual(r.firstPass(recs, () => null).size, 0);
 });
+
+test('mergeByAgent keeps the latest stop that claims a check, so a reply sent back for length keeps its claims', () => {
+  const r = load(mkTmpConfig());
+  const stop = (claims, unbacked) => ({ agent_id: 'a1', source: 'transcript', model: 'claude-sonnet-5-5', tokens: tok({ out: 1 }), claims, unbacked });
+  const [later] = r.mergeByAgent([stop(['tests'], ['tests']), stop(['tests'], [])]);
+  assert.deepStrictEqual([later.claims, later.unbacked], [['tests'], []]);
+  const [bounced] = r.mergeByAgent([stop(['tests'], ['tests']), stop([], [])]);
+  assert.deepStrictEqual([bounced.claims, bounced.unbacked], [['tests'], ['tests']]);
+  const [none] = r.mergeByAgent([stop([], []), stop([], [])]);
+  assert.deepStrictEqual([none.claims, none.unbacked], [[], []]);
+});
+
+test('buildReport prints check claims no command backs, with the latest cases to sample', () => {
+  const r = load(mkTmpConfig());
+  const rec = (id, ts, claims, unbacked) => ({ agent_id: id, ts, origin: 'delegate:t', session: 's', project: 'p', agent_type: 'general-purpose', description: '[delegate:t] implement x', model: 'claude-sonnet-5-5', tokens: tok({ out: 1 }), claims, unbacked });
+  const recs = [rec('a1', '2026-12-21T10:01:00Z', ['tests', 'types'], ['types']), rec('a2', '2026-12-21T10:02:00Z', ['tests'], []),
+    rec('a3', '2026-12-21T10:03:00Z', ['build'], ['build']), rec('a4', '2026-12-21T10:04:00Z', [], [])];
+  const text = r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(text, /^## Unbacked check claims[^\n]*\n- 3 of 4 measured replies claim a passed check; 2 claim one no Bash command ran: tests 0, types 1, build 1, lint 0\n- 2026-12-21T10:03:00Z general-purpose p a3: build\n- 2026-12-21T10:01:00Z general-purpose p a1: types$/m);
+  const empty = r.buildReport([], { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(empty, /## Unbacked check claims[^\n]*\n- not recorded yet \(log lines before 0\.1\.8 carry no claims\)/);
+  const old = r.buildReport([{ ...recs[0], claims: undefined, unbacked: undefined }], { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(old, /## Unbacked check claims[^\n]*\n- not recorded yet/);
+});
