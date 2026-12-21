@@ -408,3 +408,126 @@ test('briefsFromTranscripts leaves spawns outside delegate alone', () => {
   r.briefsFromTranscripts(recs, path.join(dir, 'projects'));
   assert.strictEqual(recs[0].brief, undefined);
 });
+
+const usd = (x) => tok({ out: x * 1e5 });
+const cents = (xs) => xs.map((x) => Math.round(x * 100));
+// usd() prices output at sonnet 5.5 rates, so these reviews run on sonnet.
+const sreviewer = (id, n, run, verdict, extra) => reviewer(id, n, run, verdict, { model: 'claude-sonnet-5-5', ...extra });
+
+test('changeCosts sums an implementer, its reviews and its fix rounds, by implementer tier', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-a';
+  const recs = [
+    agent('i1', 1, run, { tokens: usd(1), resumes: 1 }),
+    sreviewer('r3', 3, run, 'fix', { tokens: usd(0.5), reviews: [1], review: { verdict: 'fix', C: 0, H: 1, M: 0, L: 0 } }),
+    agent('i4', 4, run, { tokens: usd(1), retry_of: 3 }),
+    sreviewer('r5', 5, run, 'approve', { tokens: usd(0.2), reviews: [4], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } }),
+    agent('i2', 2, run, { tokens: usd(1) }),
+    sreviewer('r6', 6, run, 'fix', { tokens: usd(0.5), reviews: [2], review: { verdict: 'fix', C: 0, H: 0, M: 1, L: 0 } }),
+  ];
+  const s = r.changeCosts(recs, () => null).tiers.get('sonnet');
+  assert.deepStrictEqual(cents(s.approved), [270]);
+  assert.deepStrictEqual(s.rounds, [1], 'one re-review after the first review; the implementer resume is no extra round');
+  assert.deepStrictEqual([s.open, s.noLine], [1, 0]);
+});
+
+test('changeCosts takes the last verdict of a resumed reviewer, and sets apart a latest review with no REVIEW line', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-e';
+  const recs = [agent('i1', 1, run, { tokens: usd(1), resumes: 1 }),
+    sreviewer('r2', 2, run, 'fix', { tokens: usd(0.5), reviews: [1], resumes: 1, review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } }),
+    agent('i3', 3, run, { tokens: usd(1) }),
+    sreviewer('r4', 4, run, 'fix', { tokens: usd(0.5), reviews: [3], first_review: null, review: null })];
+  const s = r.changeCosts(recs, () => null).tiers.get('sonnet');
+  assert.deepStrictEqual(cents(s.approved), [150]);
+  assert.deepStrictEqual(s.rounds, [1]);
+  assert.deepStrictEqual([s.open, s.noLine], [0, 1]);
+});
+
+test('changeCosts splits a review shared by several changes between them', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-b';
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }), agent('i2', 2, run, { tokens: usd(1) }),
+    sreviewer('r3', 3, run, 'approve', { tokens: usd(0.5), reviews: [1, 2], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } })];
+  const s = r.changeCosts(recs, () => null).tiers.get('sonnet');
+  assert.deepStrictEqual(cents(s.approved), [125, 125]);
+  assert.deepStrictEqual(s.rounds, [0, 0]);
+});
+
+test('changeCosts follows inferred links and judges a change by its latest review', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-c';
+  const texts = { 'brief-2.md': 'Review report-1.md.', 'brief-3.md': 'Fix what report-2.md lists.', 'brief-4.md': 'Check report-3.md fixed report-2.md.' };
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }),
+    sreviewer('r2', 2, run, 'fix', { tokens: usd(0.5), review: { verdict: 'fix', C: 0, H: 1, M: 0, L: 0 } }),
+    agent('i3', 3, run, { tokens: usd(1) }),
+    sreviewer('r4', 4, run, 'approve', { tokens: usd(0.5), review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } })];
+  const s = r.changeCosts(recs, (file) => texts[path.basename(file)] ?? null).tiers.get('sonnet');
+  assert.deepStrictEqual(cents(s.approved), [300]);
+  assert.deepStrictEqual(s.rounds, [1]);
+  assert.deepStrictEqual([s.open, s.noLine], [0, 0]);
+});
+
+test('buildReport prints the cost per approved change per implementer tier', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const run = path.join(dir, 'runs', 'p', '2026-12-20-d');
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }), sreviewer('r2', 2, run, 'approve', { tokens: usd(0.5), reviews: [1], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } }),
+    agent('i3', 3, run, { tokens: usd(1) }), sreviewer('r4', 4, run, 'fix', { tokens: usd(0.5), reviews: [3], review: { verdict: 'fix', C: 0, H: 1, M: 0, L: 0 } })];
+  const text = r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(text, /^## Cost per approved change[^\n]*\n- sonnet: 1 approved, median \$1\.50 per change \(mean \$1\.50\), median 0 fix rounds; not approved: 1 ending on fix or block, 0 ending on a review with no REVIEW line$/m);
+  const empty = r.buildReport([], { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(empty, /## Cost per approved change[^\n]*\n- no approved change linked yet/);
+});
+
+test('changeCosts reports the review and fix-round spend that belongs to no change', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-f';
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }),
+    sreviewer('r2', 2, run, 'approve', { tokens: usd(0.5), reviews: [1], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } }),
+    sreviewer('r3', 3, run, 'fix', { tokens: usd(2), reviews: [], review: { verdict: 'fix', C: 0, H: 1, M: 0, L: 0 } }),
+    agent('i4', 4, run, { tokens: usd(1), retry_of: 3 })];
+  const { tiers, outside } = r.changeCosts(recs, () => null);
+  assert.deepStrictEqual(cents(tiers.get('sonnet').approved), [150]);
+  assert.deepStrictEqual([outside.n, Math.round(outside.cost * 100)], [2, 300]);
+  const text = r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
+  assert.match(text, /^- review and fix-round spend in no change: \$3\.00 over 2 spawns/m);
+});
+
+test('changeCosts orders reviews by time, not by log order', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-g';
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }),
+    sreviewer('r3', 3, run, 'approve', { tokens: usd(0.5), reviews: [1], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } }),
+    sreviewer('r2', 2, run, 'fix', { tokens: usd(0.5), reviews: [1], review: { verdict: 'fix', C: 0, H: 1, M: 0, L: 0 } })];
+  assert.deepStrictEqual(cents(r.changeCosts(recs, () => null).tiers.get('sonnet').approved), [200]);
+  const flipped = recs.map((x) => (x.agent_id === 'r3' ? { ...x, ts: '2026-12-18T10:01:30Z' } : x));
+  assert.strictEqual(r.changeCosts(flipped, () => null).tiers.get('sonnet').open, 1);
+});
+
+test('changeCosts ends on a cycle between a review and a fix round it also covers', { timeout: 2000 }, () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-h';
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }),
+    sreviewer('r2', 2, run, 'approve', { tokens: usd(0.5), reviews: [1, 3], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } }),
+    agent('i3', 3, run, { tokens: usd(1), retry_of: 2 })];
+  assert.deepStrictEqual(cents(r.changeCosts(recs, () => null).tiers.get('sonnet').approved), [250]);
+});
+
+test('linkGraph ignores relative brief paths, which name no run', () => {
+  const r = load(mkTmpConfig());
+  const recs = [agent('i1', 1, '/runs/p/a', { brief: 'brief-1.md' }),
+    reviewer('r2', 2, '/runs/p/b', 'approve', { brief: 'brief-2.md', reviews: [1] })];
+  assert.strictEqual(r.firstPass(recs, () => null).size, 0);
+});
+
+test('a declared fix round stays out of the roots even when the review it answers is outside the window', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-20-i';
+  const recs = [agent('i4', 4, run, { tokens: usd(1), retry_of: 9 }),
+    sreviewer('r5', 5, run, 'approve', { tokens: usd(0.5), reviews: [4], review: { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 } })];
+  const { tiers, outside } = r.changeCosts(recs, () => null);
+  assert.strictEqual(tiers.size, 0);
+  assert.strictEqual(outside.n, 2);
+  assert.strictEqual(r.firstPass(recs, () => null).size, 0);
+});
