@@ -262,8 +262,8 @@ function firstPass(recs, read = readText) {
     // shortcut: two reviews of one round (code + security in parallel) resolve to whichever logged first; group by round if that pattern grows.
     const first = links.reduce((a, b) => ((b.review.ts || '') < (a.review.ts || '') ? b : a));
     const verdict = first.review.first_review ? first.review.first_review.verdict : null;
-    const family = familyOf(first.work.model);
-    const t = tiers.get(family) || { n: 0, approve: 0, fix: 0, block: 0, structured: 0, inferred: 0, noLine: 0 };
+    const version = versionOf(first.work.model);
+    const t = tiers.get(version) || { n: 0, approve: 0, fix: 0, block: 0, structured: 0, inferred: 0, noLine: 0 };
     t[first.source] += 1;
     // A later review must not stand in for a first one that gave no verdict.
     if (!verdict) {
@@ -272,7 +272,7 @@ function firstPass(recs, read = readText) {
       t.n += 1;
       t[verdict] += 1;
     }
-    tiers.set(family, t);
+    tiers.set(version, t);
   }
   return tiers;
 }
@@ -305,8 +305,8 @@ function changeCosts(recs, read = readText) {
   for (const { members } of chains) for (const m of members) share.set(m.agent_id, (share.get(m.agent_id) || 0) + 1);
   const tiers = new Map();
   for (const { root, members } of chains) {
-    const family = familyOf(root.model);
-    const t = tiers.get(family) || { approved: [], rounds: [], open: 0, noLine: 0 };
+    const version = versionOf(root.model);
+    const t = tiers.get(version) || { approved: [], rounds: [], open: 0, noLine: 0 };
     // shortcut: parallel reviews of one round are ordered by spawn time, so a block spawned before an approve reads as approved; group by round if that pattern appears.
     const last = members.filter(isReview).sort((a, b) => (a.ts || '').localeCompare(b.ts || '')).pop();
     if (last && last.review && last.review.verdict === 'approve') {
@@ -318,30 +318,30 @@ function changeCosts(recs, read = readText) {
     } else {
       t.noLine += 1;
     }
-    tiers.set(family, t);
+    tiers.set(version, t);
   }
   const loose = recs.filter((r) => hasRunBrief(r) && (isReview(r) || retries.has(r.agent_id)) && !share.has(r.agent_id));
   return { tiers, outside: { n: loose.length, cost: loose.reduce((sum, r) => sum + (costOf(r) || 0), 0) } };
 }
 
 function changeCostLines(recs) {
-  const { tiers: byFamily, outside } = changeCosts(recs);
-  const tiers = [...byFamily.entries()].sort((a, b) => b[1].approved.length - a[1].approved.length);
+  const { tiers: byVersion, outside } = changeCosts(recs);
+  const tiers = [...byVersion.entries()].sort((a, b) => b[1].approved.length - a[1].approved.length);
   const outsideLine = outside.n ? [`- review and fix-round spend in no change: $${outside.cost.toFixed(2)} over ${outside.n} spawns (final whole-branch reviews, reviews linked to no implementer, and the fix rounds answering them)`] : [];
   if (!tiers.length) return ['- no approved change linked yet', ...outsideLine];
-  return [...tiers.map(([family, t]) => {
+  return [...tiers.map(([version, t]) => {
     const n = t.approved.length;
     const open = `not approved: ${t.open} ending on fix or block, ${t.noLine} ending on a review with no REVIEW line`;
-    if (!n) return `- ${family}: 0 approved; ${open}`;
+    if (!n) return `- ${version}: 0 approved; ${open}`;
     const mean = t.approved.reduce((a, b) => a + b, 0) / n;
-    return `- ${family}: ${n} approved, median $${median(t.approved).toFixed(2)} per change (mean $${mean.toFixed(2)}), median ${median(t.rounds)} fix rounds; ${open}`;
+    return `- ${version}: ${n} approved, median $${median(t.approved).toFixed(2)} per change (mean $${mean.toFixed(2)}), median ${median(t.rounds)} fix rounds; ${open}`;
   }), ...outsideLine];
 }
 
 function firstPassLines(recs) {
   const tiers = [...firstPass(recs).entries()].sort((a, b) => b[1].n - a[1].n);
   if (!tiers.length) return ['- no review linked to an implementer yet'];
-  return tiers.map(([family, t]) => `- ${family}: ${t.approve}/${t.n} approved on first review (${t.n ? `${Math.round((t.approve / t.n) * 100)}%` : 'n/a'}), `
+  return tiers.map(([version, t]) => `- ${version}: ${t.approve}/${t.n} approved on first review (${t.n ? `${Math.round((t.approve / t.n) * 100)}%` : 'n/a'}), `
     + `fix ${t.fix}, block ${t.block}; links ${t.structured} declared, ${t.inferred} inferred`
     + `${t.noLine ? `; ${t.noLine} more whose first review has no REVIEW line` : ''}`);
 }
@@ -433,7 +433,7 @@ function buildReport(records, info) {
   const kind = kindOf(records);
   const recs = records.map((r) => {
     const role = roleOf(r);
-    return { ...r, originKind: kind(r), roleKey: role && r.model ? `${familyOf(r.model)} ${role}` : null };
+    return { ...r, originKind: kind(r), version: versionOf(r.model), roleKey: role && r.model ? `${familyOf(r.model)} ${role}` : null };
   });
   const nonInternal = recs.filter((r) => r.originKind !== 'internal');
   const fmt = (g) => `${g.n} agents, $${g.cost.toFixed(2)}${g.unpriced ? `, ${g.unpriced} n/a` : ''}`;
@@ -447,15 +447,19 @@ function buildReport(records, info) {
   nonInternal.filter((r) => r.originKind === 'unrouted' && r.reply_chars).sort((a, b) => b.reply_chars - a.reply_chars).slice(0, 5)
     .forEach((r) => out.push(`- ${r.agent_type || '?'} in ${r.project}: ${r.reply_chars} chars`));
   out.push('', '## Median cost per model (section 5 defaults need 5+ runs)');
-  const medianLine = ([k, g]) => `- ${k}: ${g.costs.length >= 5 ? `$${median(g.costs).toFixed(2)} over ${g.costs.length}` : `needs 5, has ${g.costs.length}`}`;
-  group(recs, 'model').forEach((e) => out.push(medianLine(e)));
+  const medianOf = ([k, g]) => `${k}: ${g.costs.length >= 5 ? `$${median(g.costs).toFixed(2)} over ${g.costs.length}` : `needs 5, has ${g.costs.length}`}`;
+  group(recs, 'model').forEach((e) => out.push(`- ${medianOf(e)}`));
   out.push('', '## Median cost per role (section 5 uses these first)');
-  group(recs.filter((r) => r.roleKey), 'roleKey').forEach((e) => out.push(medianLine(e)));
+  // The skill looks up the pooled `opus review` figure, so versions follow it instead of replacing it.
+  for (const e of group(recs.filter((r) => r.roleKey), 'roleKey')) {
+    const versions = group(recs.filter((r) => r.roleKey === e[0]), 'version');
+    out.push(`- ${medianOf(e)}${versions.length > 1 ? ` (${versions.map(medianOf).join('; ')})` : ''}`);
+  }
   out.push('', '## Review value (REVIEW lines from replies, triage lines from run ledgers)');
   out.push(...reviewValueLines(nonInternal, info.triage || new Map()));
-  out.push('', '## First review of implementer work (approve on first review, per implementer tier; fix rounds left out)');
+  out.push('', '## First review of implementer work (approve on first review, per implementer model version; fix rounds left out)');
   out.push(...firstPassLines(nonInternal));
-  out.push('', '## Cost per approved change (implementer + its reviews + fix rounds, per implementer tier; fix rounds are the reviews after the first, re-reviews by SendMessage logged from 0.1.6; a change the main session fixed without a re-review ends on fix)');
+  out.push('', '## Cost per approved change (implementer + its reviews + fix rounds, per implementer model version; fix rounds are the reviews after the first, re-reviews by SendMessage logged from 0.1.6; a change the main session fixed without a re-review ends on fix)');
   out.push(...changeCostLines(nonInternal));
   out.push('', '## Unbacked check claims (a reply says tests, types, build or lint passed and its transcript ran no matching Bash command; report only: sample the cases below to measure false alarms)');
   out.push(...claimLines(nonInternal));
@@ -535,6 +539,12 @@ function familyOf(model) {
   if (m.includes('haiku')) return 'haiku';
   if (m.includes('fable')) return 'fable';
   return 'other';
+}
+
+// claude-opus-5-5[1m] is `opus 5.5`; a dated id (claude-opus-4-20250514) keeps its date out of the version.
+function versionOf(model) {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(model || '');
+  return m ? `${m[1]} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : familyOf(model);
 }
 
 function emptyPeriod(days) {
@@ -643,4 +653,4 @@ function main(argv) {
 
 if (require.main === module) main(process.argv.slice(2));
 
-module.exports = { priceFor, costOf, mergeByAgent, roleOf, firstPass, changeCosts, briefsFromTranscripts, parseTriageLine, readTriage, cleanupState, buildReport, compareUsage, main };
+module.exports = { priceFor, costOf, versionOf, mergeByAgent, roleOf, firstPass, changeCosts, briefsFromTranscripts, parseTriageLine, readTriage, cleanupState, buildReport, compareUsage, main };

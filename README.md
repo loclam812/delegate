@@ -57,14 +57,17 @@ To switch every hook off without uninstalling: `touch ~/.claude/delegate/off`.
 
 The skill fires on its own when execution starts. To force it, type `/delegate:delegate`.
 For the cost report, ask for "delegate report". Besides cost, it prints how often each
-implementer tier is approved on its first review, linking a review to the work it reviews by the
+implementer model version is approved on its first review, linking a review to the work it reviews by the
 `**Reviews:**` line of its brief; for older briefs without that line it reads the `report-N.md` /
 `brief-N.md` names the brief cites and marks those links as inferred.
-It also prints the cost per approved change: the implementer, every review of it and every fix
+It also prints the cost per approved change, per model version: the implementer, every review of it and every fix
 round answering those reviews, until the latest review approves; a review shared by several
 changes is split between them. The final whole-branch review and its fix rounds belong to no one
 change, so their spend is printed on its own line. Fixes the main session makes itself are not in
 the log, so they are not counted.
+
+The median cost per role pools the versions of a model family and lists each version after it.
+Review value stays per family, because the triage lines it reads name only the family.
 
 Last, it counts replies that say tests, types, build or lint passed while the agent's transcript
 holds no Bash command that runs that check, and lists the latest five. This only reports: sample
