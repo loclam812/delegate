@@ -37,6 +37,18 @@ test('priceFor prices Fable 5.2 and Sonnet 5.5 cache reads at their own rates', 
   assert.strictEqual(r.costOf({ model: 'claude-sonnet-5', tokens: tok({ cache_read: 1e6 }) }), 0.2);
 });
 
+test('priceFor prices Opus 5.6, Sonnet 5.6 and Fable 5 at their own rates', () => {
+  const r = load(mkTmpConfig());
+  const each = tok({ in: 1e6, out: 1e6, cache_read: 1e6, cache_write_5m: 1e6, cache_write_1h: 1e6 });
+  assert.strictEqual(r.costOf({ model: 'claude-opus-5-6', tokens: each }).toFixed(2), '37.20');
+  assert.strictEqual(r.costOf({ model: 'claude-opus-5-6[1m]', tokens: each }).toFixed(2), '37.20');
+  assert.strictEqual(r.costOf({ model: 'claude-sonnet-5-6', tokens: each }).toFixed(2), '18.60');
+  assert.strictEqual(r.costOf({ model: 'claude-fable-5', tokens: tok({ cache_read: 1e6 }) }), 1);
+  const info = { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 };
+  const recs = ['claude-opus-5-6', 'claude-sonnet-5-6'].map((model) => ({ agent_id: model, origin: 'unrouted', project: 'p', model, tokens: each }));
+  assert.match(r.buildReport(recs, info), /- Priced by family fallback: none/);
+});
+
 test('report names models priced by a family fallback row', () => {
   const r = load(mkTmpConfig());
   const info = { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 };

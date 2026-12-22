@@ -9,13 +9,15 @@ const { usageOf, firstPrompt, CHECK_NAMES } = require('./delegate-transcript');
 
 // $ per million tokens. Longest prefix first: claude-opus-5-5 must not fall into claude-opus-5.
 const PRICES = [
+  ['claude-opus-5-6', { in: 4, out: 20, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8 }],
   ['claude-opus-5-5', { in: 4, out: 20, cache_read: 0.2, cache_write_5m: 5, cache_write_1h: 8 }],
   ['claude-opus-5', { in: 5, out: 25, cache_read: 0.5, cache_write_5m: 6.25, cache_write_1h: 10 }],
   ['claude-opus-4', { in: 5, out: 25, cache_read: 0.5, cache_write_5m: 6.25, cache_write_1h: 10 }],
   ['claude-sonnet-4', { in: 3, out: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6 }],
   ['claude-fable-5-2', { in: 8, out: 40, cache_read: 0.2, cache_write_5m: 10, cache_write_1h: 16 }],
   ['claude-fable-5-1', { in: 10, out: 50, cache_read: 0.25, cache_write_5m: 12.5, cache_write_1h: 20 }],
-  ['claude-fable-5', { in: 10, out: 50, cache_read: 0.25, cache_write_5m: 12.5, cache_write_1h: 20 }],
+  ['claude-fable-5', { in: 10, out: 50, cache_read: 1, cache_write_5m: 12.5, cache_write_1h: 20 }],
+  ['claude-sonnet-5-6', { in: 2, out: 10, cache_read: 0.1, cache_write_5m: 2.5, cache_write_1h: 4 }],
   ['claude-sonnet-5-5', { in: 2, out: 10, cache_read: 0.1, cache_write_5m: 2.5, cache_write_1h: 4 }],
   ['claude-sonnet-5', { in: 2, out: 10, cache_read: 0.2, cache_write_5m: 2.5, cache_write_1h: 4 }],
   ['claude-haiku-4-5', { in: 1, out: 5, cache_read: 0.1, cache_write_5m: 1.25, cache_write_1h: 2 }],
