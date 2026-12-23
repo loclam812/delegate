@@ -23,13 +23,11 @@ Needs Node 18 or later. No npm dependencies.
 /plugin install delegate@delegate
 ```
 
-Restart Claude Code. Then add these two rules to `permissions.allow` in `~/.claude/settings.json`,
-or Claude asks before every brief and adapter it writes:
-
-```json
-"Edit(~/.claude/delegate/runs/**)",
-"Edit(~/.claude/delegate/projects/**)"
-```
+Restart Claude Code. Briefs and adapters are written under `~/.claude/delegate/`, and `~/.claude` is a
+protected directory: Claude asks before each write there, and a `permissions.allow` rule does not
+change that. At the first prompt of a session, pick "Yes, and allow Claude to edit files in its
+~/.claude folder for this session". In `dontAsk` mode those writes are denied, so the skill cannot
+write a brief.
 
 ## Configure
 

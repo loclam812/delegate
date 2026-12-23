@@ -6,11 +6,12 @@ Inputs (filled by the caller):
 - Source files (relative to root): {{sourceFiles}}
 - Adapter path: {{adapterPath}}
 - Source hash: {{sourceHash}}
+- Plugin root: {{pluginRoot}}
 
 Steps:
 1. From `CLAUDE.md` / `AGENTS.md`, read the headings, and any section about commands, CI, gates, git or review.
 2. List the `.claude/rules/*.md` files by path and first heading. Do not copy their content.
-3. Run `node "${CLAUDE_PLUGIN_ROOT}/hooks/delegate-project.js" --manual` from the project root and keep its output verbatim.
+3. Run `node "{{pluginRoot}}/hooks/delegate-project.js" --manual` from the project root and keep its output verbatim. If the command fails, stop and reply with its error: writing the adapter without that output would delete the user's manual section.
 4. Write {{adapterPath}} with exactly this shape:
 
 ```
