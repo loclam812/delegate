@@ -25,12 +25,13 @@ const CONTRACT_MARK = '[report-contract]';
 const BRIEF_PATH = /brief-\d+\.md/;
 const CONTRACT_EXEMPT = new Set([...lib.REPORT_EXEMPT, 'fork']);
 
-function withReportContract(input, sessionId) {
+function withReportContract(input, sessionId, toolUseId) {
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
   if (!prompt || CONTRACT_EXEMPT.has(input.subagent_type)) return null;
   if (prompt.includes(CONTRACT_MARK) || BRIEF_PATH.test(prompt)) return null;
   const slug = lib.sanitize(input.description || 'agent').slice(0, 40);
-  const reportPath = path.join(lib.reportsDir(sessionId), `${Date.now()}-${slug}.md`);
+  // Named by the tool use id: a timestamp repeats across the parallel spawns of one message.
+  const reportPath = path.join(lib.reportsDir(sessionId), `${lib.sanitize(toolUseId || Date.now())}-${slug}.md`);
   const contract = `${CONTRACT_MARK} Write your full findings or change log to ${reportPath} (create the directory if needed). `
     + 'Then reply in 10 lines or fewer: status, finding counts by severity (reviews) or files changed (edits), '
     + 'concerns, and the report path. Do not paste the findings into the reply.';
@@ -76,6 +77,16 @@ const MAX_PENDING = 20;
 // approved call, so a declined one leaves the allowance where it was and its retry asks again.
 // Without a tool_use_id there is nothing to match the completion to, so the raise happens now.
 function backstop(sessionId, toolUseId, config) {
+  try {
+    return reserve(sessionId, toolUseId, config);
+  } catch (err) {
+    // A spawn that cannot be counted asks: no opinion here would let it run past the allowance.
+    lib.logError('delegate-guard', err);
+    return lib.preToolDecision('ask', `delegate backstop: this spawn could not be checked against its allowance (${err.message}). Allow it?`);
+  }
+}
+
+function reserve(sessionId, toolUseId, config) {
   return lib.withLock(lib.statePath(sessionId), () => {
     const state = lib.readState(sessionId, config);
     const spawned = state.spawned + 1;
@@ -121,7 +132,7 @@ lib.runHook('delegate-guard', (p) => {
   const modelOut = checkModel(input, config);
   if (modelOut && modelOut.hookSpecificOutput.permissionDecision === 'deny') return modelOut;
   const askOut = config.backstop && p.session_id ? backstop(p.session_id, p.tool_use_id, config) : null;
-  const updatedInput = withReportContract(input, p.session_id);
+  const updatedInput = withReportContract(input, p.session_id, p.tool_use_id);
   const reminder = reviewsReminder(input, p.cwd);
   if (!askOut && !modelOut && !updatedInput && !reminder) return null;
   const out = { ...(modelOut || {}).hookSpecificOutput, ...(askOut || {}).hookSpecificOutput, hookEventName: 'PreToolUse' };

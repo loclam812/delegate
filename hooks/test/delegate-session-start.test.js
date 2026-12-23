@@ -15,6 +15,19 @@ test('session start injects the delegate trigger as additional context', () => {
   assert.match(out.hookSpecificOutput.additionalContext, /invoke the `delegate:delegate` skill first/);
 });
 
+test('a config.json that does not parse is reported to the user, and a valid or missing one is not', () => {
+  const dir = mkTmpConfig();
+  assert.strictEqual(JSON.parse(start(dir).stdout).systemMessage, undefined);
+  fs.mkdirSync(path.join(dir, 'delegate'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'delegate', 'config.json'), '{"guardMode":"deny","backstop":true,}');
+  const out = JSON.parse(start(dir).stdout);
+  assert.match(out.systemMessage, /config\.json does not parse/);
+  assert.match(out.systemMessage, /guardMode warn, backstop off/);
+  assert.match(out.hookSpecificOutput.additionalContext, /invoke the `delegate:delegate` skill first/);
+  fs.writeFileSync(path.join(dir, 'delegate', 'config.json'), '{"guardMode":"deny"}');
+  assert.strictEqual(JSON.parse(start(dir).stdout).systemMessage, undefined);
+});
+
 test('the off switch silences session start', () => {
   const dir = mkTmpConfig();
   fs.mkdirSync(path.join(dir, 'delegate'), { recursive: true });

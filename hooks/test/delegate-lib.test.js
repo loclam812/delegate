@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const { mkTmpConfig, runNode } = require('./helpers');
 
 const LIB = path.join(__dirname, '..', 'delegate-lib.js');
@@ -29,6 +29,18 @@ test('readConfig falls back to defaults and merges a partial file', () => {
   fs.writeFileSync(path.join(dir, 'delegate', 'config.json'), '{"guardMode":"deny"}');
   assert.strictEqual(lib.readConfig().guardMode, 'deny');
   assert.strictEqual(lib.readConfig().allowanceStep, 3);
+});
+
+test('configError is null for a missing or valid config and names the fault in a broken one', () => {
+  const dir = mkTmpConfig();
+  const lib = freshLib(dir);
+  assert.strictEqual(lib.configError(), null);
+  fs.mkdirSync(path.join(dir, 'delegate'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'delegate', 'config.json'), '{"guardMode":"deny"}');
+  assert.strictEqual(lib.configError(), null);
+  fs.writeFileSync(path.join(dir, 'delegate', 'config.json'), '{"guardMode":"deny","backstop":true,}');
+  assert.match(lib.configError(), /JSON/);
+  assert.strictEqual(lib.readConfig().guardMode, 'warn');
 });
 
 test('isOff follows the kill-switch file', () => {
@@ -64,11 +76,35 @@ test('withLock waits for a held lock and gives up when it stays held', () => {
   const lib = freshLib(dir);
   const file = path.join(dir, 'x.json');
   fs.writeFileSync(`${file}.lock`, '');
-  assert.throws(() => lib.withLock(file, () => 1, { retries: 2, delayMs: 5 }), /lock busy/);
+  assert.throws(() => lib.withLock(file, () => 1, { waitMs: 20, delayMs: 5 }), /lock busy/);
   const old = new Date(Date.now() - 60000);
   fs.utimesSync(`${file}.lock`, old, old);
-  assert.strictEqual(lib.withLock(file, () => 42, { retries: 2, delayMs: 5 }), 42);
+  assert.strictEqual(lib.withLock(file, () => 42, { waitMs: 20, delayMs: 5 }), 42);
   assert.strictEqual(fs.existsSync(`${file}.lock`), false);
+});
+
+test('withLock gives up by elapsed time, however slow each attempt is', () => {
+  const dir = mkTmpConfig();
+  const lib = freshLib(dir);
+  const file = path.join(dir, 'x.json');
+  fs.writeFileSync(`${file}.lock`, '');
+  const started = Date.now();
+  assert.throws(() => lib.withLock(file, () => 1, { waitMs: 100, delayMs: 60 }), /lock busy/);
+  const waited = Date.now() - started;
+  assert.ok(waited >= 100 && waited < 400, `waited ${waited} ms`);
+});
+
+test('withLock outlasts a holder that keeps the lock for 1.5 s', () => {
+  const dir = mkTmpConfig();
+  const lib = freshLib(dir);
+  const file = path.join(dir, 'x.json');
+  fs.writeFileSync(`${file}.lock`, '');
+  const holder = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(`${file}.lock`)}), 1500)`]);
+  try {
+    assert.strictEqual(lib.withLock(file, () => 7), 7);
+  } finally {
+    holder.kill();
+  }
 });
 
 test('state round-trips and defaults to the initial allowance', () => {
@@ -114,6 +150,12 @@ test('runHook: a handler result is printed as JSON', () => {
   const dir = mkTmpConfig();
   const r = runNode(hookScript(dir, '() => ({ x: 1 })'), '{}', { CLAUDE_CONFIG_DIR: dir });
   assert.deepStrictEqual(JSON.parse(r.stdout), { x: 1 });
+});
+
+test('runHook: output larger than the pipe buffer arrives whole', () => {
+  const dir = mkTmpConfig();
+  const r = runNode(hookScript(dir, '() => ({ x: "a".repeat(300000) })'), '{}', { CLAUDE_CONFIG_DIR: dir });
+  assert.strictEqual(JSON.parse(r.stdout).x.length, 300000);
 });
 
 test('parseReviewLine reads the REVIEW line anywhere in a reply', () => {

@@ -14,6 +14,7 @@ const delegateDir = () => path.join(configDir(), 'delegate');
 const logPath = () => path.join(configDir(), 'delegation-log.jsonl');
 const statePath = (sessionId) => path.join(delegateDir(), 'state', `${sanitize(sessionId)}.json`);
 const isOff = () => fs.existsSync(path.join(delegateDir(), 'off'));
+const configPath = () => path.join(delegateDir(), 'config.json');
 const reportsDir = (sessionId) => path.join(delegateDir(), 'reports', sanitize(sessionId || 'no-session'));
 
 // Locators reply with a short file:line table; planner/architect/Plan cannot write files and their
@@ -56,9 +57,20 @@ function briefLinks(text) {
 
 function readConfig() {
   try {
-    return { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(path.join(delegateDir(), 'config.json'), 'utf8')) };
+    return { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(configPath(), 'utf8')) };
   } catch {
     return { ...DEFAULT_CONFIG };
+  }
+}
+
+// readConfig runs on every hook call and must not fail, so a config that does not parse is
+// reported once per session, by the SessionStart hook, through this.
+function configError() {
+  try {
+    JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    return null;
+  } catch (err) {
+    return err.code === 'ENOENT' ? null : err.message;
   }
 }
 
@@ -78,8 +90,11 @@ function appendJsonl(file, obj) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-function acquire(lock, retries, delayMs, staleMs) {
-  for (let i = 0; i <= retries; i += 1) {
+// The wait is a deadline, not a count of attempts: on a loaded machine each attempt runs long, and
+// the hook must answer before its 5 s timeout, which would let the call through unchecked.
+function acquire(lock, waitMs, delayMs, staleMs) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
     try {
       fs.closeSync(fs.openSync(lock, 'wx'));
       return true;
@@ -90,16 +105,17 @@ function acquire(lock, retries, delayMs, staleMs) {
       } catch {
         // The holder released it between our two calls.
       }
-      sleep(delayMs);
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      sleep(Math.min(delayMs, left));
     }
   }
-  return false;
 }
 
-function withLock(file, fn, { retries = 40, delayMs = 25, staleMs = 5000 } = {}) {
+function withLock(file, fn, { waitMs = 3000, delayMs = 25, staleMs = 5000 } = {}) {
   const lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (!acquire(lock, retries, delayMs, staleMs)) throw new Error(`lock busy: ${lock}`);
+  if (!acquire(lock, waitMs, delayMs, staleMs)) throw new Error(`lock busy: ${lock}`);
   try {
     return fn();
   } finally {
@@ -160,7 +176,8 @@ async function runHook(name, handler) {
     const raw = await readStdin();
     if (!isOff()) {
       const out = handler(JSON.parse(raw));
-      if (out) process.stdout.write(JSON.stringify(out));
+      // process.exit does not wait for a pipe: without the callback, output past the 64 KB pipe buffer is cut.
+      if (out) await new Promise((done) => process.stdout.write(JSON.stringify(out), done));
     }
   } catch (err) {
     logError(name, err);
@@ -170,6 +187,6 @@ async function runHook(name, handler) {
 
 module.exports = {
   configDir, delegateDir, logPath, statePath, isOff, sanitize, reportsDir, REPORT_EXEMPT, isReviewer, parseReviewLine, briefPathIn, briefLinks,
-  readConfig, logError, appendJsonl,
+  readConfig, configError, configPath, logError, appendJsonl,
   withLock, readState, writeState, originOf, projectSlug, preToolDecision, preToolContext, runHook,
 };

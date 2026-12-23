@@ -51,6 +51,11 @@ State lives in `~/.claude/delegate/` (or `$CLAUDE_CONFIG_DIR/delegate/`). Withou
 
 Start with the default `warn` for a few days, then switch to `deny`.
 
+A `config.json` that does not parse (a trailing comma, say) falls back to those defaults, and each
+session then opens with a warning that names the fault. With the backstop on, a spawn the guard
+cannot count, because the session's state file stays locked or cannot be written, asks rather
+than passing unchecked.
+
 To switch every hook off without uninstalling: `touch ~/.claude/delegate/off`.
 
 ## Use

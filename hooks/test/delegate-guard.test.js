@@ -121,14 +121,23 @@ test('no tool_input: no opinion', () => {
   assert.strictEqual(r.stdout, '');
 });
 
-test('a lock that stays held: no opinion, error logged', () => {
+test('a lock that stays held: the backstop asks, keeps the report contract, and logs the error', () => {
   const dir = setup({ guardMode: 'deny', backstop: true });
   fs.mkdirSync(path.join(dir, 'delegate', 'state'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'delegate', 'state', 's1.json.lock'), '');
-  const r = runNode(HOOK, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Agent', session_id: 's1', tool_input: withModel }), { CLAUDE_CONFIG_DIR: dir });
-  assert.strictEqual(r.status, 0);
-  assert.strictEqual(r.stdout, '');
-  assert.match(fs.readFileSync(path.join(dir, 'delegate', 'hook-errors.log'), 'utf8'), /lock busy/);
+  const lock = path.join(dir, 'delegate', 'state', 's1.json.lock');
+  fs.writeFileSync(lock, '');
+  // Kept fresh so the wait ends on its deadline, not on the stale-lock takeover.
+  const keeper = spawn(process.execPath, ['-e', `setInterval(() => { const t = new Date(); require('fs').utimesSync(${JSON.stringify(lock)}, t, t); }, 200)`]);
+  try {
+    const out = call(dir, { description: 'x', prompt: 'p', subagent_type: 'general-purpose', model: 'sonnet', effort: 'medium' });
+    assert.strictEqual(out.permissionDecision, 'ask');
+    assert.match(out.permissionDecisionReason, /could not be checked against its allowance/);
+    assert.match(out.updatedInput.prompt, /\[report-contract\]/);
+    assert.strictEqual(fs.existsSync(path.join(dir, 'delegate', 'state', 's1.json')), false);
+    assert.match(fs.readFileSync(path.join(dir, 'delegate', 'hook-errors.log'), 'utf8'), /lock busy/);
+  } finally {
+    keeper.kill();
+  }
 });
 
 test('a spawn without a brief gets the report contract appended and auto-allowed', () => {
@@ -140,7 +149,15 @@ test('a spawn without a brief gets the report contract appended and auto-allowed
   assert.strictEqual(out.updatedInput.subagent_type, 'code-reviewer');
   assert.ok(out.updatedInput.prompt.startsWith('review src/auth\n'));
   assert.match(out.updatedInput.prompt, /\[report-contract\]/);
-  assert.match(out.updatedInput.prompt, new RegExp(`${dir}/delegate/reports/sess-9/\\d+-Review_auth\\.md`));
+  assert.match(out.updatedInput.prompt, new RegExp(`${dir}/delegate/reports/sess-9/t\\d+-Review_auth\\.md`));
+});
+
+test('spawns that share a description get separate report files, named by tool use id', () => {
+  const dir = setup({ guardMode: 'deny', backstop: false });
+  const input = { description: 'Review the accessibility of component group 1', prompt: 'p', subagent_type: 'code-reviewer', model: 'opus', effort: 'high' };
+  const reportOf = (id) => /Write your full findings or change log to (\S+)/.exec(call(dir, input, 's1', id).updatedInput.prompt)[1];
+  assert.strictEqual(path.basename(reportOf('toolu_01A')), 'toolu_01A-Review_the_accessibility_of_component_gr.md');
+  assert.notStrictEqual(reportOf('toolu_01B'), reportOf('toolu_01C'));
 });
 
 test('the contract is not appended twice, nor to locators, read-only agents or forks', () => {
