@@ -596,3 +596,74 @@ test('the role median stays pooled per family and lists each version when there 
   const text = r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0 });
   assert.match(text, /^- opus review: \$1\.00 over 6 \(opus 5\.5: \$1\.00 over 5; opus 5\.6: needs 5, has 1\)$/m);
 });
+
+const APPROVE = { verdict: 'approve', C: 0, H: 0, M: 0, L: 0 };
+const report = (r, recs, extra) => r.buildReport(recs, { days: 30, backstopSessions: 0, fixRounds: 0, removed: 0, ...extra });
+
+test('a declared fix round described as fixing review findings is work, not a review', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-a';
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }),
+    sreviewer('r2', 2, run, 'fix', { tokens: usd(0.5), reviews: [1], review: { ...APPROVE, verdict: 'fix', H: 1 } }),
+    agent('i3', 3, run, { tokens: usd(1), retry_of: 2, description: '[delegate:t] address the review findings' }),
+    sreviewer('r4', 4, run, 'approve', { tokens: usd(0.5), reviews: [3], review: APPROVE })];
+  const s = r.changeCosts(recs, () => null).tiers.get('sonnet 5.5');
+  assert.deepStrictEqual([cents(s.approved), s.rounds, s.open], [[300], [1], 0]);
+  assert.strictEqual(r.roleOf(recs[2]), 'implementer');
+});
+
+test('a fix round whose Retry of line was added to the brief later is work, not a review', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-b';
+  const texts = { 'brief-3.md': '**Retry of:** brief-2\n' };
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }),
+    sreviewer('r2', 2, run, 'fix', { tokens: usd(0.5), reviews: [1], review: { ...APPROVE, verdict: 'fix', H: 1 } }),
+    agent('i3', 3, run, { tokens: usd(1), description: '[delegate:t] review findings round 1' }),
+    sreviewer('r4', 4, run, 'approve', { tokens: usd(0.5), reviews: [3], review: APPROVE })];
+  const s = r.changeCosts(recs, (file) => texts[path.basename(file)] ?? null).tiers.get('sonnet 5.5');
+  assert.deepStrictEqual(cents(s.approved), [300]);
+});
+
+test('a spawn that declares the work it reviews is a review, whatever its description says', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-c';
+  const recs = [agent('i1', 1, run), agent('r2', 2, run, { description: '[delegate:t] fix check for task 1', reviews: [1], review: null })];
+  assert.strictEqual(r.firstPass(recs, () => null).get('sonnet 5.5').noLine, 1);
+  assert.strictEqual(r.roleOf(recs[1]), 'review');
+});
+
+test('without declared links the first task word of the description decides, never the run slug', () => {
+  const r = load(mkTmpConfig());
+  const role = (description, extra) => r.roleOf({ description, agent_type: 'general-purpose', ...extra });
+  for (const d of ['implement audit log', '[delegate:t] fix review findings', 'Fix PR #2193 review manifest', 'Implement Task 3: preview fits under print size',
+    '[delegate:review-linkage] implement log fields', '[delegate:audit-log] Task 2 implementer', 'fix re-review findings']) assert.strictEqual(role(d), 'implementer', d);
+  for (const d of ['Review fix-round test changes', 'test-quality review of fix commit', 'audit and fix decoders', '[delegate:fix-x] review task 1']) assert.strictEqual(role(d), 'review', d);
+  for (const d of ['Re-review Task 2 fix round 1', 'scoped re-review of fix wave']) assert.strictEqual(role(d), 're-review', d);
+  assert.strictEqual(role('fix task 1', { first_review: APPROVE }), 'review');
+  assert.strictEqual(role('[delegate:fix-x] paseo backstop 3'), 'other');
+  const run = '/runs/p/2026-12-23-d';
+  const recs = [agent('i1', 1, run, { description: '[delegate:t] implement audit log' }), reviewer('r2', 2, run, 'approve', { reviews: [1] })];
+  assert.strictEqual(r.firstPass(recs, () => null).get('sonnet 5.5').approve, 1);
+});
+
+test('an approved change with a spawn that has no price or tokens stays out of the cost median and is counted', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-e';
+  const pair = (n, work) => [agent(`i${n}`, n, run, work), sreviewer(`r${n + 1}`, n + 1, run, 'approve', { tokens: usd(0.5), reviews: [n], review: APPROVE })];
+  const noTokens = pair(3, { tokens: null });
+  const mixed = report(r, [...pair(1, { tokens: usd(1) }), ...noTokens]);
+  assert.match(mixed, /^- sonnet 5\.5: 2 approved, median \$1\.50 per change \(mean \$1\.50\), 1 n\/a, median 0 fix rounds; not approved: 0 ending/m);
+  assert.match(report(r, noTokens), /^- sonnet 5\.5: 1 approved, cost n\/a, median 0 fix rounds; not approved: 0 ending/m);
+});
+
+test('review value and the spend in no change count spawns that have no price', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-f';
+  const recs = [sreviewer('r1', 1, run, 'approve', { model: 'claude-nova-6', tokens: usd(1), reviews: [], review: APPROVE }),
+    sreviewer('r2', 2, run, 'approve', { tokens: usd(1), reviews: [], review: APPROVE }), sreviewer('r3', 3, run, 'approve', { tokens: null, reviews: [], review: APPROVE })];
+  const triage = new Map([['code-reviewer other', { fixed: { C: 0, H: 1, M: 0, L: 0 }, rejected: { C: 0, H: 0, M: 0, L: 0 }, deferred: { C: 0, H: 0, M: 0, L: 0 } }]]);
+  const text = report(r, recs, { triage });
+  assert.match(text, /^- code-reviewer sonnet: 2 reviews, \$1\.00, 1 n\/a, REVIEW line 2\/2/m);
+  assert.match(text, /^- code-reviewer other: 1 reviews, \$0\.00, 1 n\/a, REVIEW line 1\/1.*; n\/a per fixed C\/H\/M$/m);
+  assert.match(text, /^- review and fix-round spend in no change: \$1\.00, 2 n\/a over 3 spawns/m);
+});

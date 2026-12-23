@@ -43,16 +43,24 @@ function briefPathIn(text) {
   return m ? m[0].replace(/^~(?=\/)/, os.homedir()) : null;
 }
 
-// An unfilled template placeholder (`<…>`) counts as an absent line.
+// A blank line or an unfilled template placeholder (`<…>`) counts as an absent line.
 function linkLine(text, label) {
-  const m = new RegExp(`^\\*\\*${label}:\\*\\*\\s*(.*)$`, 'm').exec(text);
-  return m && !m[1].startsWith('<') ? m[1] : null;
+  const m = new RegExp(`^\\*\\*${label}:\\*\\*[ \\t]*(.*)$`, 'm').exec(text);
+  return m && m[1].trim() && !m[1].startsWith('<') ? m[1] : null;
+}
+
+// [] is a declared whole-branch review. A line that names no brief any other way (`report-1.md`,
+// `task 2`) links nothing, so it counts as absent: the guard reminds and the report infers the link.
+function reviewedBriefs(line) {
+  if (line === null) return null;
+  const numbers = briefNumbers(line);
+  return numbers.length || /whole[ -]branch/i.test(line) ? numbers : null;
 }
 
 function briefLinks(text) {
   const reviews = linkLine(text, 'Reviews');
   const retry = linkLine(text, 'Retry of');
-  return { reviews: reviews === null ? null : briefNumbers(reviews), retry_of: retry === null ? null : (briefNumbers(retry)[0] ?? null) };
+  return { reviews: reviewedBriefs(reviews), retry_of: retry === null ? null : (briefNumbers(retry)[0] ?? null) };
 }
 
 function readConfig() {

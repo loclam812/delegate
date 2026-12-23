@@ -219,6 +219,7 @@ test('a review brief without a Reviews line gets a reminder, never a denial', ()
   const out = call(dir, brief('brief-4.md', '# Brief\n\nReply: first line `REVIEW verdict=<approve|fix|block> C=<n> H=<n> M=<n> L=<n>`\n'));
   assert.strictEqual(out.permissionDecision, undefined);
   assert.match(out.additionalContext, /\*\*Reviews:\*\*/);
+  assert.match(call(dir, brief('brief-7.md', '**Reviews:** report-1.md\n\nREVIEW verdict=<approve|fix|block>\n')).additionalContext, /has no `\*\*Reviews:\*\*/);
   assert.strictEqual(call(dir, brief('brief-5.md', '**Reviews:** brief-1\n\nREVIEW verdict=<approve|fix|block>\n')), null);
   assert.strictEqual(call(dir, brief('brief-6.md', '**Reviews:** whole branch\n\nREVIEW verdict=<approve|fix|block>\n')), null);
   assert.strictEqual(call(dir, brief('brief-7.md', '# Implementer brief\n')), null);

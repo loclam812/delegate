@@ -98,9 +98,13 @@ test('withLock outlasts a holder that keeps the lock for 1.5 s', () => {
   const dir = mkTmpConfig();
   const lib = freshLib(dir);
   const file = path.join(dir, 'x.json');
-  fs.writeFileSync(`${file}.lock`, '');
-  const holder = spawn(process.execPath, ['-e', `setTimeout(() => require('fs').rmSync(${JSON.stringify(`${file}.lock`)}), 1500)`]);
+  const lock = JSON.stringify(`${file}.lock`);
+  const holder = spawn(process.execPath, ['-e', `const fs = require('fs'); fs.writeFileSync(${lock}, ''); setTimeout(() => fs.rmSync(${lock}), 1500)`]);
   try {
+    // The holder takes the lock itself, so its start-up time on a loaded machine is not part of the wait.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (let i = 0; i < 1000 && !fs.existsSync(`${file}.lock`); i += 1) Atomics.wait(pause, 0, 0, 10);
+    assert.ok(fs.existsSync(`${file}.lock`), 'the holder never took the lock');
     assert.strictEqual(lib.withLock(file, () => 7), 7);
   } finally {
     holder.kill();
@@ -187,4 +191,15 @@ test('briefLinks reads the Reviews and Retry of lines, null when a line is absen
   assert.deepStrictEqual(lib.briefLinks('**Reviews:** whole branch\n'), { reviews: [], retry_of: null });
   assert.deepStrictEqual(lib.briefLinks('**Reviews:** <review briefs only: brief-<n> names>\n**Retry of:** <fix-round briefs only: brief-<n>>\n'), { reviews: null, retry_of: null }, 'an unfilled placeholder is an absent line');
   assert.deepStrictEqual(lib.briefLinks('Fix what report-4.md lists.'), { reviews: null, retry_of: null });
+});
+
+test('a Reviews line that names no brief and is not a whole-branch review counts as absent', () => {
+  const lib = freshLib(mkTmpConfig());
+  for (const line of ['report-1.md', 'task 2', 'none', '']) assert.strictEqual(lib.briefLinks(`**Reviews:** ${line}\n`).reviews, null, line);
+  for (const line of ['whole branch', 'the whole-branch diff', '`Whole branch`']) assert.deepStrictEqual(lib.briefLinks(`**Reviews:** ${line}\n`).reviews, [], line);
+});
+
+test('a blank link line never reads the next line of the brief', () => {
+  const lib = freshLib(mkTmpConfig());
+  assert.deepStrictEqual(lib.briefLinks('**Reviews:**\n\n**Retry of:**\n\n**Requirements:** same recipe as brief-1\n'), { reviews: null, retry_of: null });
 });
