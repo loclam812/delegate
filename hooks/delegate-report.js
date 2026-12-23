@@ -221,8 +221,8 @@ const readText = (file) => {
 };
 
 // Links come from the brief's `**Reviews:**` / `**Retry of:**` lines, as the brief reads now; the
-// ones logged at spawn count only when it cannot be read. A brief without them is read for the report-N.md / brief-N.md names its prose
-// cites: cited by a review, they are the work it reviews; cited by other work, a review's number
+// ones logged at spawn count only when it cannot be read. A brief without them is read for the
+// report-N.md / brief-N.md names its prose cites: cited by a review, they are the work it reviews; cited by other work, a review's number
 // marks a fix round. A citation of the agent's own number resolves to itself, which links nothing.
 // A relative brief path (`brief-1.md`) names no run folder, so it would join unrelated runs.
 const hasRunBrief = (r) => Boolean(r.brief) && path.isAbsolute(r.brief);

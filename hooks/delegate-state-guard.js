@@ -16,9 +16,10 @@ const PREFIXES = new Set(['env', 'command', 'sudo', 'time', 'nohup', 'if', 'then
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // A delegate directory named by its configured path, by that path under a spelling of the home or
-// config directory, or by the usual `.claude/delegate`, either alone (the whole directory) or
-// followed by one of the protected children. A quote or brace may close before `/delegate`
-// (`"$HOME/.claude"/delegate`). Case is ignored: macOS and Windows file systems do.
+// config directory, or by the usual `.claude/delegate`, either alone (the whole directory),
+// followed by one of the protected children, or by a glob over all of them. A quote or brace may
+// close before `/delegate` (`"$HOME/.claude"/delegate`). Case is ignored: macOS and Windows file
+// systems do.
 function protectedPattern() {
   const config = path.dirname(lib.delegateDir());
   const home = os.homedir().replace(/\/+$/, '');
@@ -27,7 +28,7 @@ function protectedPattern() {
   if (config === home || config.startsWith(home + path.sep)) configs.push(`(?:~|\\$HOME|\\$\\{HOME\\})["']?${escape(config.slice(home.length))}`);
   const roots = [escape(lib.delegateDir()), `(?:${configs.join('|')})[}"']{0,9}/delegate`];
   const children = PROTECTED_CHILDREN.map(escape).join('|');
-  return new RegExp(`(?:${roots.join('|')})(?:/(?:${children})(?![\\w.-])|/?(?=$|[\\s'"\`;&|)<>]))`, 'i');
+  return new RegExp(`(?:${roots.join('|')})(?:/+(?:\\./+)*(?:${children})(?![\\w.-])|/*(?=$|[\\s'"\`;&|)<>*?[{]))`, 'i');
 }
 
 function realTarget(file) {
@@ -52,7 +53,7 @@ const REDIRECT = /^(?:\d*|&)[<>]/;
 function operands(tokens, hashComments) {
   const out = [];
   for (let i = 0; i < tokens.length && !(hashComments && tokens[i].startsWith('#')); i += 1) {
-    if (REDIRECT.test(tokens[i])) i += /[<>|!&]$/.test(tokens[i]) ? 1 : 0;
+    if (REDIRECT.test(tokens[i])) i += /[<>!]$/.test(tokens[i]) ? 1 : 0;
     else if (!tokens[i].startsWith('-')) out.push(tokens[i]);
   }
   return out;
@@ -60,17 +61,18 @@ function operands(tokens, hashComments) {
 
 // shortcut: a segment that names a protected path passes only as a known reader without an output
 // redirect into it, or as a cp without `-t` whose last argument is elsewhere; anything else (node -e,
-// cd, ln, echo of a message that mentions it) is denied. Not seen: a path built in pieces, a sed `w`
-// command.
+// cd, ln, echo of a message that mentions it) is denied. Not seen: a path built in pieces, a glob over
+// a child's name (`o*`), `..` in the path, a sed `w` command, a redirect into a quoted path that
+// holds a space.
 function segmentWrites(segment, pattern) {
   if (!pattern.test(segment)) return false;
   const tokens = segment.trim().split(/\s+/);
   let i = 0;
   while (i < tokens.length && (/^\w+=/.test(tokens[i]) || PREFIXES.has(tokens[i]))) i += 1;
   const verb = path.basename(tokens[i] || '');
-  // A target ends at the next `>`, so two redirects written without a space between are both read.
-  // The second pattern is the one this guard began with, kept so that nothing it caught is lost.
-  const redirects = [/>>?[|!]?\s*([^\s>]+)/g, /(?:^|[^\d&<])>>?\s*(\S+)/g].flatMap((re) => [...segment.matchAll(re)].map((m) => m[1]));
+  // A target ends at the next `>`, so two redirects written without a space between are both read. The second pattern is the one this guard began with, kept so that
+  // nothing it caught is lost.
+  const redirects = [/>>?!?\s*([^\s>]+)/g, /(?:^|[^\d&<])>>?\s*(\S+)/g].flatMap((re) => [...segment.matchAll(re)].map((m) => m[1]));
   if (redirects.some((target) => pattern.test(target))) return true;
   if (verb === 'cp') {
     const args = tokens.slice(i + 1);
@@ -79,7 +81,8 @@ function segmentWrites(segment, pattern) {
     const last = [tokens, operands(args, true), operands(args, false)].map((given) => given[given.length - 1] || '');
     return args.some((t) => /^(-[a-zA-Z]*t|--t)/.test(t)) || [...new Set(last)].some((t) => pattern.test(t));
   }
-  if (verb === 'sed') return tokens.some((t) => /^(-\w*[iI]|--in-place)/.test(t));
+  if (verb === 'sed') return tokens.some((t) => /^(-\w*[iI]|--i)/.test(t));
+  if (verb === 'awk') return tokens.some((t) => /^--?i/.test(t));
   return !READERS.has(verb);
 }
 

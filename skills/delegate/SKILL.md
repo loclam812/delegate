@@ -141,11 +141,13 @@ allowed at its backstop prompt has run. Never write `~/.claude/delegate/state/` 
   the ledger over your memory.
 - **Task loop:** implementer, then a first review of its diff, then fix rounds until the review
   holds no CRITICAL, HIGH or MEDIUM finding, each fix checked by a scoped re-review; mark the
-  task `complete` in the ledger. After the last task, one final whole-branch review.
+  task `complete` in the ledger. After the last task of a plan with more than one task, one final
+  whole-branch review; a single task's first review already covers the whole change.
 - **Review:** follow the tier table. A review is an `Agent` with a brief like any other task.
-  - A task review covers the files its implementer's `report-<n>.md` lists and nothing else:
-    nothing is committed, so the working tree also holds the other tasks' edits. The review
-    brief names that report, and the reviewer reads new files in full, because `git diff` leaves
+  - In a plan with more than one task, a task review covers the files its implementer's
+    `report-<n>.md` lists: nothing is committed, so the working tree also holds the other
+    tasks' edits, and a file no report lists is left to the final review. The review brief
+    names that report, and the reviewer reads new files in full, because `git diff` leaves
     untracked files out. Run tasks in parallel only when their files do not overlap.
   - Every review and re-review brief names the work it reviews in its `**Reviews:**` line
     (`brief-1, brief-3`, or `whole branch`), and a fix round spawned as a new agent names the

@@ -6,7 +6,7 @@ const path = require('path');
 const lib = require('./delegate-lib');
 
 const WRITES = new Set(['add', 'stage', 'commit', 'push', 'pull', 'reset', 'rebase', 'merge', 'cherry-pick', 'revert', 'restore',
-  'clean', 'checkout', 'switch', 'am', 'rm', 'mv', 'update-index', 'update-ref', 'symbolic-ref', 'bisect', 'checkout-index', 'read-tree']);
+  'clean', 'checkout', 'switch', 'am', 'rm', 'mv', 'update-index', 'update-ref', 'symbolic-ref', 'bisect', 'checkout-index', 'read-tree', 'filter-branch']);
 const OPTION_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
 const KEYWORDS = ['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{'];
 // These run what follows their own options, or a string of shell code.
@@ -18,6 +18,8 @@ const TAG_WRITES = new Set(['-d', '--delete', '-a', '--annotate', '-s', '--sign'
 const BRANCH_WRITES = new Set(['--delete', '--move', '--copy', '--force', '--set-upstream-to', '--unset-upstream', '--edit-description', '--track']);
 const APPLY_READS = new Set(['--check', '--stat', '--numstat', '--summary']);
 
+// After a runner every git word is tried, so the options skipped before a verb and the arguments
+// read after it are capped to keep a long line linear.
 const ARG_LIMIT = 40;
 
 const isGit = (token) => path.basename(token) === 'git';
@@ -28,7 +30,10 @@ const WRITES_BY_ARGS = new Map([
   ['worktree', (args) => WORKTREE_WRITES.has(args[0])],
   ['tag', (args) => !args.some((a) => a === '-l' || a === '--list') && args.some((a) => TAG_WRITES.has(a) || !a.startsWith('-'))],
   ['apply', (args) => args.includes('--apply') || !args.some((a) => APPLY_READS.has(a))],
-  ['branch', (args) => args.some((a) => BRANCH_WRITES.has(a.split('=')[0]) || /^-[a-zA-Z]*[dDmMcCfut]/.test(a))
+  ['sparse-checkout', (args) => !['list', 'check-rules', '-h'].includes(args[0])],
+  // `--sort -committerdate` is a sort key, not a cluster of flags.
+  ['branch', (args) => args.some((a, i) => BRANCH_WRITES.has(a.split('=')[0])
+    || (/^-[a-zA-Z]*[dDmMcCfut]/.test(a) && !(args[i - 1] === '--sort' && a.length > 2)))
     || (args.length > 0 && args.every((a) => !a.startsWith('-')))],
 ]);
 const writes = ({ sub, args }) => WRITES.has(sub) || (WRITES_BY_ARGS.has(sub) && WRITES_BY_ARGS.get(sub)(args));
@@ -36,14 +41,14 @@ const writes = ({ sub, args }) => WRITES.has(sub) || (WRITES_BY_ARGS.has(sub) &&
 function callAt(tokens, at, limit = Infinity) {
   let i = at + 1;
   while (i < tokens.length && i <= at + limit && (tokens[i].startsWith('-') || REDIRECT.test(tokens[i]))) {
-    i += OPTION_WITH_VALUE.has(tokens[i]) || (REDIRECT.test(tokens[i]) && /[<>]&?$/.test(tokens[i])) ? 2 : 1;
+    i += OPTION_WITH_VALUE.has(tokens[i]) || (REDIRECT.test(tokens[i]) && /[<>][&|]?$/.test(tokens[i])) ? 2 : 1;
   }
   // `push>/dev/null` is the verb with a redirect glued on.
   return { sub: tokens[i] && tokens[i].replace(/(?<=.)[<>].*/, ''), args: tokens.slice(i + 1, i + 1 + limit) };
 }
 
-// The first reading this guard had: words split on spaces, one quote taken off each end. It stays
-// as it was, beside the reading below, so that no command it denied is ever let through.
+// The first reading this guard had: words split on spaces, one quote taken off each end. It is
+// kept beside the reading below so that the guard never denies less than it did.
 const PLAIN_SPLIT = /\n|;|&&|\|\||\||&|\$\(|`|\(|\)/;
 const PLAIN_PREFIXES = new Set(['env', 'command', 'sudo', 'exec', 'time', 'nohup', ...KEYWORDS]);
 function plainWrites(segment) {
@@ -66,7 +71,7 @@ function segmentWrites(segment) {
   for (;;) {
     const token = bare(raw[i] || '');
     if (/^\w+=/.test(token) || KEYWORDS.includes(token)) i += 1;
-    else if (REDIRECT.test(token)) i += /[<>]&?$/.test(token) ? 2 : 1;
+    else if (REDIRECT.test(token)) i += /[<>][&|]?$/.test(token) ? 2 : 1;
     else break;
   }
   const tokens = raw.slice(i).map(bare);
@@ -74,10 +79,10 @@ function segmentWrites(segment) {
   if (isGit(tokens[0])) return writes(callAt(tokens, 0));
   if (!RUNNERS.has(path.basename(tokens[0]))) return false;
   const words = tokens.flatMap((token) => token.split(/\s+/)).filter(Boolean);
-  const git = words.findIndex((word, at) => at > 0 && isGit(word));
-  if (git === -1 || callAt(words, git, ARG_LIMIT).sub === 'grep' || words.slice(1, git).some((word) => SEARCHERS.has(path.basename(word)))) return false;
-  // After a runner every git word is tried, so what is read for each is capped to keep a long line linear.
-  const called = (list) => list.some((word, at) => at > 0 && isGit(word) && writes(callAt(list, at, ARG_LIMIT)));
+  const git = words.findIndex((word) => isGit(word));
+  const searching = (word) => !word.includes('=') && SEARCHERS.has(path.basename(word));
+  if (git === -1 || callAt(words, git, ARG_LIMIT).sub === 'grep' || words.slice(1, git).some(searching)) return false;
+  const called = (list) => list.some((word, at) => isGit(word) && writes(callAt(list, at, ARG_LIMIT)));
   if (called(tokens) || called(words)) return true;
   // Shell code in quotes loses where an option value ends once it is opened into words, so there
   // any write verb after a git word counts.
@@ -85,7 +90,7 @@ function segmentWrites(segment) {
   return code && words.some((word, at) => at > git && writes({ sub: word, args: words.slice(at + 1, at + 1 + ARG_LIMIT) }));
 }
 
-const SPLIT = /\n|;|&&|\|\||\||(?<![<>])&(?!>)|`|\(|\)/;
+const SPLIT = /\n|;|&&|\|\||(?<!>)\||(?<![<>])&(?!>)|`|\(|\)/;
 const SUBSTITUTION = /\$\([^()]*\)|`[^`]*`/g;
 // Quotes are paired over the whole command, and one kind at a time within a line, because an
 // apostrophe in a comment or the outer quote of `bash -c "..."` shifts the first pairing.
@@ -106,6 +111,7 @@ function texts(command) {
   return [...new Set(out.concat(out.map((text) => text.replace(/\\(["'])/g, '$1'))))];
 }
 
+// The texts share most of their segments; reading each one once keeps a long line inside the hook's timeout.
 const writingGit = (command) => command.split(PLAIN_SPLIT).some(plainWrites)
   || [...new Set(texts(command).flatMap((text) => [...text.split(SPLIT), ...text.split(PLAIN_SPLIT)]))].some(segmentWrites);
 

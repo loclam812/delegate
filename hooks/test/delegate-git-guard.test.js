@@ -161,12 +161,12 @@ const DENIED = {
   'a newline that does not continue the line': ['# note \\\ngit push', 'echo a\\\\\ngit push', '# note \\\ngit stage .'],
   'a substitution inside the call': ['git -C "$(git rev-parse --show-toplevel)" add .', 'git -C "$(pwd)" push', 'GIT_COMMITTER_DATE="$(date)" git commit -m "x"',
     'GIT_DIR=$(pwd)/.git git commit -m x', 'git -C `pwd` push', 'timeout 60 git -C "$(pwd)" push', 'git -C "$(dirname "$(pwd)")" push'],
-  'an & beside a redirect': ['echo \\>& git push', 'ls >& git push', 'echo \\>& git stage .', 'sudo &>/dev/null git push'],
+  'an & beside a redirect': ['echo \\>& git push', 'echo \\>& git stage .', 'sudo &>/dev/null git push'],
   'more wrappers': ['gtimeout 60 git push', 'dash -c "git push"', 'ksh -c "git push"', 'stdbuf -oL git push', 'caffeinate -i git push', 'setsid git push',
     'doas git push', 'rtk git push', '/bin/bash -c "git push"', '/usr/bin/env git push', "bash -c $'git push'"],
   'a redirect with its target apart': ['git 2> /dev/null push', 'git > out push', '>& /dev/null git push'],
   'more shell keywords': ['if x; then :; elif git push; then :; fi', 'until git push; do :; done'],
-  'an option that takes a value': ['--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'].map((option) => `git ${option} d push`),
+  'an option that takes a value': ['--git-dir', '--work-tree', '--namespace', '--config-env'].map((option) => `git ${option} d push`),
   'quoted code that the word count hid': ['sudo -p "" bash -c "git push"', 'bash -c "git push" ""', "bash -c 'git stash' ''", 'bash -c "git add ." "" ""',
     'bash -c "GIT_EDITOR=\\"vim -f\\" git -C \\"my dir\\" commit"', 'eval git "push origin main"'],
   'a separator inside a quoted value': ['GIT_SEQUENCE_EDITOR="sed -i \'s/pick/edit/;s/a/b/\'" git rebase -i HEAD~2', 'git -c user.name="A (B)" commit -m x',
@@ -179,6 +179,11 @@ const DENIED = {
     'bash -c \'git -C "/tmp/a (b)" add -A\'', 'bash -c "git -C \'/tmp/a (b)\' add -A"', 'bash -c \'git -c user.name="A (B)" -c user.email=a@b commit -m x\'',
     'bash -c "git -c user.name=\\"A (B)\\" commit -m x"', "git -C '/a (b)' add .", 'GIT_SEQUENCE_EDITOR="sed -i \'s|pick|edit|\'" git rebase -i HEAD~2',
     'git -C "a(b" push', 'git -C "a)b" push', 'git -C "a\nb" push', 'git commit<msg.txt -F -'],
+  'the clobber redirect': ['git >| /dev/null push', '>| out git push'],
+  'a path named like a searcher in an assignment': ['timeout 5 env EDITOR=/bin/grep git commit'],
+  'a branch flag after --sort': ['git branch --sort -d x', 'git branch --sort -D'],
+  'history and sparse checkout': ['git filter-branch --tree-filter x', 'git sparse-checkout set a', 'git sparse-checkout disable'],
+  'the last option the cap still reads': [`timeout 5 git ${'-x '.repeat(40)}push`],
   apply: ['git apply x.patch', 'git apply --index x.patch', 'git apply --check --apply x.patch', 'git apply -R x.patch'],
 };
 
@@ -195,6 +200,8 @@ const PASSED = ['git log', 'git status', 'git diff', 'git -C sub log', 'git stas
   'git --work-tree push status', 'git apply --numstat x', 'git apply --summary x', 'git tag --list v1', "git log --grep '(add|commit)' --oneline",
   "timeout 20 git -C /x/y grep -n 'git commit'", 'rtk git -C dir grep -n "git add"', 'rtk git --no-pager grep -n "git push"', 'git stash "list"',
   'bash -c "git stash list"',
+  'git branch --sort -committerdate', 'git branch -a --sort -authordate', 'git sparse-checkout list', 'git sparse-checkout check-rules', 'git sparse-checkout -h', 'git log >| out',
+  `timeout 5 git ${'-x '.repeat(41)}push`,
   "git tag -l 'v*'", 'git -C "$(pwd)" status', 'git -C "$(git rev-parse --show-toplevel)" log', 'git --exec-path'];
 
 test('each write rule and command shape counts as a git write', () => {
@@ -204,7 +211,7 @@ test('each write rule and command shape counts as a git write', () => {
 });
 
 test('a command the first reading of this guard denied is still denied', () => {
-  for (const command of ['do git branch "', "$'/usr/bin/git tag eval commit ", 'then git branch commit  \\-']) assert.strictEqual(writingGit(command), true, command);
+  for (const command of ['do git branch "', "$'/usr/bin/git tag eval commit ", 'then git branch commit  \\-', 'ls >& git push', 'git --exec-path d push']) assert.strictEqual(writingGit(command), true, command);
 });
 
 test('reads and near misses are not git writes', () => {
