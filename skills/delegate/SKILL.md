@@ -107,10 +107,10 @@ row had under 5 runs and keeps its original estimate. Your own medians replace t
 | sonnet research | USD 0.71 |
 
 **Small** means all of the following:
-- 3 spawns or fewer;
-- no worker on opus;
+- 4 spawns or fewer, which is one implementer, its first review and the 2 headroom spawns;
+- opus only as a reviewer;
 - no new worktree or branch;
-- an estimate under USD 6.00, which one sonnet implementer and its 2 headroom spawns fit under.
+- an estimate under USD 8.00, which that one-task loop fits under (USD 7.17 at the defaults).
 
 For small, print one line and dispatch:
 `delegate: split into <N> agents (<role>:<model>, …), est $<x>, running.`
@@ -143,6 +143,10 @@ allowed at its backstop prompt has run. Never write `~/.claude/delegate/state/` 
   holds no CRITICAL, HIGH or MEDIUM finding, each fix checked by a scoped re-review; mark the
   task `complete` in the ledger. After the last task, one final whole-branch review.
 - **Review:** follow the tier table. A review is an `Agent` with a brief like any other task.
+  - A task review covers the files its implementer's `report-<n>.md` lists and nothing else:
+    nothing is committed, so the working tree also holds the other tasks' edits. The review
+    brief names that report, and the reviewer reads new files in full, because `git diff` leaves
+    untracked files out. Run tasks in parallel only when their files do not overlap.
   - Every review and re-review brief names the work it reviews in its `**Reviews:**` line
     (`brief-1, brief-3`, or `whole branch`), and a fix round spawned as a new agent names the
     review it answers in `**Retry of:** brief-<n>`; a fix sent by SendMessage needs neither.
