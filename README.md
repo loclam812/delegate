@@ -65,7 +65,8 @@ implementer model version is approved on its first review, linking a review to t
 `brief-N.md` names the brief cites and marks those links as inferred.
 It also prints the cost per approved change, per model version: the implementer, every review of it and every fix
 round answering those reviews, until the latest review approves; a review shared by several
-changes is split between them. The final whole-branch review and its fix rounds belong to no one
+changes is split between them. An approved change with a spawn that has no known price or no token
+count stays out of the median and is shown as `n/a`. The final whole-branch review and its fix rounds belong to no one
 change, so their spend is printed on its own line. Fixes the main session makes itself are not in
 the log, so they are not counted.
 

@@ -178,13 +178,22 @@ function readTriage(runsDir, cutoffMs) {
   return sums;
 }
 
+// A spawn with no price or no tokens is counted next to the sum, never added to it as $0.
+function addCost(g, r) {
+  const c = costOf(r);
+  if (c === null) g.unpriced += 1;
+  else g.cost += c;
+  return c;
+}
+const spend = (g) => `$${g.cost.toFixed(2)}${g.unpriced ? `, ${g.unpriced} n/a` : ''}`;
+
 function reviewValueLines(recs, triage) {
   const groups = new Map();
   for (const r of recs.filter((x) => x.model && (lib.isReviewer(x.agent_type) || ['review', 're-review'].includes(roleOf(x))))) {
     const key = `${r.agent_type || '?'} ${familyOf(r.model)}`;
-    const g = groups.get(key) || { n: 0, cost: 0, withLine: 0, found: noFindings() };
+    const g = groups.get(key) || { n: 0, cost: 0, unpriced: 0, withLine: 0, found: noFindings() };
     g.n += 1;
-    g.cost += costOf(r) || 0;
+    addCost(g, r);
     if (r.review) {
       g.withLine += 1;
       for (const k of SEVERITIES) g.found[k] += r.review[k];
@@ -195,10 +204,10 @@ function reviewValueLines(recs, triage) {
   const total = (o) => SEVERITIES.reduce((s, k) => s + o[k], 0);
   return [...groups.entries()].sort((a, b) => b[1].cost - a[1].cost).map(([key, g]) => {
     const t = triage.get(key);
-    const head = `- ${key}: ${g.n} reviews, $${g.cost.toFixed(2)}, REVIEW line ${g.withLine}/${g.n}: ${counts(g.found)}`;
+    const head = `- ${key}: ${g.n} reviews, ${spend(g)}, REVIEW line ${g.withLine}/${g.n}: ${counts(g.found)}`;
     if (!t) return `${head}; no triage`;
     const fixedCHM = t.fixed.C + t.fixed.H + t.fixed.M;
-    const perFixed = fixedCHM ? `$${(g.cost / fixedCHM).toFixed(2)} per fixed C/H/M` : 'n/a per fixed C/H/M';
+    const perFixed = fixedCHM && g.unpriced < g.n ? `$${(g.cost / fixedCHM).toFixed(2)} per fixed C/H/M` : 'n/a per fixed C/H/M';
     return `${head}; triage fixed ${counts(t.fixed)}, rejected ${total(t.rejected)}, deferred ${total(t.deferred)}; ${perFixed}`;
   });
 }
@@ -218,14 +227,37 @@ const readText = (file) => {
 // A relative brief path (`brief-1.md`) names no run folder, so it would join unrelated runs.
 const hasRunBrief = (r) => Boolean(r.brief) && path.isAbsolute(r.brief);
 
+// The `[delegate:<slug>]` tag names the run, not the role: a run named review-x has implementers too.
+const taskText = (r) => (r.description || '').replace(/^\[delegate:[^\]]*\]\s*/, '');
+
+// The first of these words in a description decides its role: `fix review findings` is work,
+// `review fix round 1` is a review. SKILL.md prescribes them for the start of a description.
+const ROLE_WORDS = [
+  ['re-review', /^re-?review/i],
+  ['review', /^(review|audit)/i],
+  ['implementer', /^(implement|fix|migrate|apply)/i],
+  ['research', /^research/i],
+  ['locator', /^(locate|find)/i],
+];
+
+function wordRole(r) {
+  const word = /\b(re-?review|review|audit|implement|migrate|(fix|apply|research|locate|find)\b)/i.exec(taskText(r));
+  return word ? ROLE_WORDS.find(([, re]) => re.test(word[0]))[0] : null;
+}
+
+// What the spawn did or declared outranks its description.
+function isReviewWork(r, reviews = r.reviews, retryOf = r.retry_of) {
+  if (r.first_review || lib.isReviewer(r.agent_type)) return true;
+  if (retryOf != null) return false;
+  if (reviews && reviews.length) return true;
+  return ['review', 're-review'].includes(wordRole(r));
+}
+
 function linkGraph(recs, read = readText) {
   const linked = recs.filter(hasRunBrief);
   const byBrief = new Map();
   for (const r of linked) byBrief.set(r.brief, [...(byBrief.get(r.brief) || []), r]);
   const at = (r, n) => byBrief.get(path.join(path.dirname(r.brief), `brief-${n}.md`)) || [];
-  // The `[delegate:<slug>]` tag names the run, not the role: a run named review-x has implementers too.
-  const isReview = (r) => Boolean(r.first_review) || lib.isReviewer(r.agent_type)
-    || /review|audit/i.test((r.description || '').replace(/^\[delegate:[^\]]*\]\s*/, ''));
   const declared = (reviews, retryOf) => ({ reviews: reviews || [], retryOf: retryOf != null ? [retryOf] : [], source: 'structured' });
   const linksOf = (r) => {
     if (Array.isArray(r.reviews) || r.retry_of != null) return declared(r.reviews, r.retry_of);
@@ -236,12 +268,18 @@ function linkGraph(recs, read = readText) {
     const cited = [...new Set([...text.matchAll(/(?<![\w-])(?:report|brief)-(\d+)\.md/g)].map((m) => +m[1]))];
     return { reviews: cited, retryOf: cited, source: 'inferred' };
   };
+  const linksById = new Map(linked.map((r) => [r.agent_id, linksOf(r)]));
+  // Only declared links say what a spawn is: an inferred one lists every brief its prose cites.
+  const isReview = (r) => {
+    const links = linksById.get(r.agent_id);
+    return links && links.source === 'structured' ? isReviewWork(r, links.reviews, links.retryOf[0]) : isReviewWork(r);
+  };
   const push = (m, k, v) => m.set(k, [...(m.get(k) || []), v]);
   const reviewsOf = new Map();
   const retriesOf = new Map();
   const retries = new Set();
   for (const r of linked) {
-    const links = linksOf(r);
+    const links = linksById.get(r.agent_id);
     if (!links) continue;
     if (isReview(r)) {
       for (const work of links.reviews.flatMap((n) => at(r, n)).filter((x) => !isReview(x))) push(reviewsOf, work.agent_id, { review: r, work, source: links.source });
@@ -282,7 +320,8 @@ function firstPass(recs, read = readText) {
 // review's last verdict is approve. A spawn in several changes (one review of a batch) is split
 // evenly between them. Fixes the main session makes itself cost nothing here. Reviews linked to no
 // implementer (the final whole-branch review) and the fix rounds answering them are in no change,
-// so their spend is returned apart as `outside`.
+// so their spend is returned apart as `outside`. An approved change with a spawn that has no price
+// or tokens is counted in `unpriced`: summed without it, it would look cheap and pull the median down.
 function changeCosts(recs, read = readText) {
   const { reviewsOf, retriesOf, retries, isReview } = linkGraph(recs, read);
   const chains = [];
@@ -306,11 +345,12 @@ function changeCosts(recs, read = readText) {
   const tiers = new Map();
   for (const { root, members } of chains) {
     const version = versionOf(root.model);
-    const t = tiers.get(version) || { approved: [], rounds: [], open: 0, noLine: 0 };
+    const t = tiers.get(version) || { approved: [], unpriced: 0, rounds: [], open: 0, noLine: 0 };
     // shortcut: parallel reviews of one round are ordered by spawn time, so a block spawned before an approve reads as approved; group by round if that pattern appears.
     const last = members.filter(isReview).sort((a, b) => (a.ts || '').localeCompare(b.ts || '')).pop();
     if (last && last.review && last.review.verdict === 'approve') {
-      t.approved.push(members.reduce((sum, m) => sum + (costOf(m) || 0) / share.get(m.agent_id), 0));
+      if (members.some((m) => costOf(m) === null)) t.unpriced += 1;
+      else t.approved.push(members.reduce((sum, m) => sum + costOf(m) / share.get(m.agent_id), 0));
       // Each fix round is checked by a re-review, a new agent or the reviewer resumed by SendMessage.
       t.rounds.push(members.filter(isReview).reduce((sum, m) => sum + 1 + (m.resumes || 0), 0) - 1);
     } else if (last && last.review) {
@@ -321,20 +361,23 @@ function changeCosts(recs, read = readText) {
     tiers.set(version, t);
   }
   const loose = recs.filter((r) => hasRunBrief(r) && (isReview(r) || retries.has(r.agent_id)) && !share.has(r.agent_id));
-  return { tiers, outside: { n: loose.length, cost: loose.reduce((sum, r) => sum + (costOf(r) || 0), 0) } };
+  const outside = { n: loose.length, cost: 0, unpriced: 0 };
+  for (const r of loose) addCost(outside, r);
+  return { tiers, outside };
 }
 
 function changeCostLines(recs) {
   const { tiers: byVersion, outside } = changeCosts(recs);
-  const tiers = [...byVersion.entries()].sort((a, b) => b[1].approved.length - a[1].approved.length);
-  const outsideLine = outside.n ? [`- review and fix-round spend in no change: $${outside.cost.toFixed(2)} over ${outside.n} spawns (final whole-branch reviews, reviews linked to no implementer, and the fix rounds answering them)`] : [];
+  const tiers = [...byVersion.entries()].sort((a, b) => b[1].rounds.length - a[1].rounds.length);
+  const outsideLine = outside.n ? [`- review and fix-round spend in no change: ${spend(outside)} over ${outside.n} spawns (final whole-branch reviews, reviews linked to no implementer, and the fix rounds answering them)`] : [];
   if (!tiers.length) return ['- no approved change linked yet', ...outsideLine];
   return [...tiers.map(([version, t]) => {
-    const n = t.approved.length;
+    const n = t.rounds.length;
     const open = `not approved: ${t.open} ending on fix or block, ${t.noLine} ending on a review with no REVIEW line`;
     if (!n) return `- ${version}: 0 approved; ${open}`;
-    const mean = t.approved.reduce((a, b) => a + b, 0) / n;
-    return `- ${version}: ${n} approved, median $${median(t.approved).toFixed(2)} per change (mean $${mean.toFixed(2)}), median ${median(t.rounds)} fix rounds; ${open}`;
+    const mean = t.approved.reduce((a, b) => a + b, 0) / t.approved.length;
+    const cost = t.approved.length ? `median $${median(t.approved).toFixed(2)} per change (mean $${mean.toFixed(2)})${t.unpriced ? `, ${t.unpriced} n/a` : ''}` : 'cost n/a';
+    return `- ${version}: ${n} approved, ${cost}, median ${median(t.rounds)} fix rounds; ${open}`;
   }), ...outsideLine];
 }
 
@@ -379,12 +422,8 @@ function group(records, key) {
     const k = r[key] || '(none)';
     const g = m.get(k) || { n: 0, cost: 0, unpriced: 0, costs: [] };
     g.n += 1;
-    const c = costOf(r);
-    if (c === null) g.unpriced += 1;
-    else {
-      g.cost += c;
-      g.costs.push(c);
-    }
+    const c = addCost(g, r);
+    if (c !== null) g.costs.push(c);
     m.set(k, g);
   }
   return [...m.entries()].sort((a, b) => b[1].cost - a[1].cost);
@@ -412,20 +451,23 @@ function kindOf(records) {
 }
 
 const LOCATOR_TYPES = /^(Explore|caveman:cavecrew-investigator)$/;
+// For a description with no role word. "map" is left out: coverage maps and key maps are research,
+// and counting them made locators look costly.
 const ROLES = [
-  // "map" is left out: coverage maps and key maps are research, and counting them made locators look costly.
-  ['locator', /\b(locate|find)\b/i],
-  ['implementer', /implement|\bfix\b|migrate|\bport\b|apply|sweep|batch/i],
-  ['research', /research|investigat|analy[sz]/i],
+  ['implementer', /\bport\b|sweep|batch/i],
+  ['research', /investigat|analy[sz]/i],
 ];
 
 // Lines logged before descriptions were recorded have no role and stay out of the role medians.
 function roleOf(r) {
   if (!r.description) return null;
-  if (/re-?review/i.test(r.description)) return 're-review';
-  if (/review|audit/i.test(r.description) || /reviewer$/.test(r.agent_type || '')) return 'review';
+  const text = taskText(r);
+  if (isReviewWork(r)) return /re-?review/i.test(text) ? 're-review' : 'review';
+  if (r.retry_of != null) return 'implementer';
   if (LOCATOR_TYPES.test(r.agent_type || '')) return 'locator';
-  const hit = ROLES.find(([, re]) => re.test(r.description));
+  const byWord = wordRole(r);
+  if (byWord) return byWord;
+  const hit = ROLES.find(([, re]) => re.test(text));
   return hit ? hit[0] : 'other';
 }
 
@@ -436,7 +478,7 @@ function buildReport(records, info) {
     return { ...r, originKind: kind(r), version: versionOf(r.model), roleKey: role && r.model ? `${familyOf(r.model)} ${role}` : null };
   });
   const nonInternal = recs.filter((r) => r.originKind !== 'internal');
-  const fmt = (g) => `${g.n} agents, $${g.cost.toFixed(2)}${g.unpriced ? `, ${g.unpriced} n/a` : ''}`;
+  const fmt = (g) => `${g.n} agents, ${spend(g)}`;
   const out = [`# Delegate report (last ${info.days} days)`, '', `Subagents: ${recs.length}`, ''];
   for (const [title, key] of [['By project', 'project'], ['By model', 'model'], ['By origin', 'originKind']]) {
     out.push(`## ${title}`);

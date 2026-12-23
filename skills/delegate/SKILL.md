@@ -26,7 +26,7 @@ Run `node "${CLAUDE_PLUGIN_ROOT}/hooks/delegate-project.js"`.
 
 - `fresh`: read `adapterPath`.
 - `missing` or `stale`: dispatch one generation agent (`model: "sonnet"`, description
-  `[delegate:adapter] <slug>`), with the prompt from `${CLAUDE_PLUGIN_ROOT}/skills/delegate/adapter-prompt.md`
+  `[delegate:adapter] research <slug>`), with the prompt from `${CLAUDE_PLUGIN_ROOT}/skills/delegate/adapter-prompt.md`
   filled with the JSON's values. It returns one line. Then read the adapter. Tell the user in
   one line that it was generated.
 - On failure, continue with the defaults below, and say so.
@@ -55,7 +55,7 @@ Every executor is the `Agent` tool, dispatched from this session.
 | Work | Executor |
 |---|---|
 | Written multi-task plan | one implementer `Agent` per task, in plan order; tasks with no dependency between them run in parallel. Each task runs the task loop in Step 6 |
-| Batch: one recipe over 3 or more similar units | one shared brief for the recipe; one `Agent` per group of units, sized to about 100 tool calls |
+| Batch: one recipe over 3 or more similar units | one shared `recipe.md`; one `Agent` per group of units, sized to about 100 tool calls, each with its own `brief-<n>.md` that names its units and points to the recipe |
 | 1-2 subagents | `Agent` directly |
 
 Use the Workflow tool only if the user has explicitly opted into workflows.
@@ -133,7 +133,8 @@ allowed at its backstop prompt has run. Never write `~/.claude/delegate/state/` 
 - **Brief:** one file per task, in `brief-<n>.md`, following
   `${CLAUDE_PLUGIN_ROOT}/skills/delegate/brief-template.md`. The prompt carries the brief's path, never
   its content, and never the session's history.
-- **Description:** starts with `[delegate:<task-slug>]`.
+- **Description:** starts with `[delegate:<task-slug>]`, then the role word: `implement`, `fix`,
+  `review`, `re-review`, `research` or `locate`. `delegate report` reads the role from it.
 - **Report:** the subagent writes it to `report-<n>.md` and replies in 10 lines or fewer.
 - **Ledger:** append one line per event to `ledger.md` in the workspace:
   `<task>: dispatched|complete|fix round <r>|parked — <one line>`. After a compaction, trust
@@ -163,7 +164,7 @@ allowed at its backstop prompt has run. Never write `~/.claude/delegate/state/` 
   pays a fixed USD 0.20-0.30 to start. Three rules follow:
   - **Shared lookups once.** When several agents need the same facts (which components forward
     a prop to the DOM, an id → file index, a call map), one locator or research agent builds
-    the table first and the shared brief points to it. Implementers and reviewers look facts up
+    the table first and the recipe or each brief points to it. Implementers and reviewers look facts up
     there instead of re-tracing them. The table is a claim like any report: the first review
     checks it once.
   - **About 100 tool calls per agent.** When a unit will need more (many files, a long

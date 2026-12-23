@@ -43,16 +43,26 @@ function briefPathIn(text) {
   return m ? m[0].replace(/^~(?=\/)/, os.homedir()) : null;
 }
 
-// An unfilled template placeholder (`<…>`) counts as an absent line.
+// A blank line or an unfilled template placeholder (`<…>`) counts as an absent line.
 function linkLine(text, label) {
-  const m = new RegExp(`^\\*\\*${label}:\\*\\*\\s*(.*)$`, 'm').exec(text);
-  return m && !m[1].startsWith('<') ? m[1] : null;
+  const m = new RegExp(`^\\*\\*${label}:\\*\\*[ \\t]*(.*)$`, 'm').exec(text);
+  return m && m[1].trim() && !m[1].startsWith('<') ? m[1] : null;
+}
+
+// [] declares that no brief's work is reviewed (`whole branch`, `n/a`). A line that points at work
+// some other way (`report-1.md`, `task 2`) counts as absent: the guard reminds and the report infers the link.
+const UNNAMED_WORK = /\b(?:report|brief|task|t)s?[\s_-]*\d|^\s*\d/i;
+
+function reviewedBriefs(line) {
+  if (line === null) return null;
+  const numbers = briefNumbers(line);
+  return numbers.length || /whole[ -]branch/i.test(line) || !UNNAMED_WORK.test(line) ? numbers : null;
 }
 
 function briefLinks(text) {
   const reviews = linkLine(text, 'Reviews');
   const retry = linkLine(text, 'Retry of');
-  return { reviews: reviews === null ? null : briefNumbers(reviews), retry_of: retry === null ? null : (briefNumbers(retry)[0] ?? null) };
+  return { reviews: reviewedBriefs(reviews), retry_of: retry === null ? null : (briefNumbers(retry)[0] ?? null) };
 }
 
 function readConfig() {
