@@ -220,12 +220,32 @@ const readText = (file) => {
   }
 };
 
-// Links come from the brief's `**Reviews:**` / `**Retry of:**` lines, logged at spawn or added to
-// the brief later. A brief without them is read for the report-N.md / brief-N.md names its prose
+// Links come from the brief's `**Reviews:**` / `**Retry of:**` lines, as the brief reads now; the
+// ones logged at spawn count only when it cannot be read. A brief without them is read for the report-N.md / brief-N.md names its prose
 // cites: cited by a review, they are the work it reviews; cited by other work, a review's number
 // marks a fix round. A citation of the agent's own number resolves to itself, which links nothing.
 // A relative brief path (`brief-1.md`) names no run folder, so it would join unrelated runs.
 const hasRunBrief = (r) => Boolean(r.brief) && path.isAbsolute(r.brief);
+
+// Only declared links replace `reviews` / `retry_of`, which say what a spawn is: an inferred link
+// lists every brief the prose cites. A record that already carries `links` is not read again.
+function resolveLinks(recs, read = readText) {
+  const declared = (r, reviews, retryOf) => ({
+    ...r, reviews: reviews || [], retry_of: retryOf,
+    links: { reviews: reviews || [], retryOf: retryOf != null ? [retryOf] : [], source: 'structured' },
+  });
+  return recs.map((r) => {
+    if (r.links !== undefined) return r;
+    const text = hasRunBrief(r) ? read(r.brief) : null;
+    if (text === null) {
+      return Array.isArray(r.reviews) || r.retry_of != null ? declared(r, r.reviews, r.retry_of) : { ...r, links: null };
+    }
+    const lines = lib.briefLinks(text);
+    if (lines.reviews || lines.retry_of != null) return declared(r, lines.reviews, lines.retry_of);
+    const cited = [...new Set([...text.matchAll(/(?<![\w-])(?:report|brief)-(\d+)\.md/g)].map((m) => +m[1]))];
+    return { ...r, reviews: null, retry_of: null, links: { reviews: cited, retryOf: cited, source: 'inferred' } };
+  });
+}
 
 // The `[delegate:<slug>]` tag names the run, not the role: a run named review-x has implementers too.
 const taskText = (r) => (r.description || '').replace(/^\[delegate:[^\]]*\]\s*/, '');
@@ -246,54 +266,38 @@ function wordRole(r) {
 }
 
 // What the spawn did or declared outranks its description.
-function isReviewWork(r, reviews = r.reviews, retryOf = r.retry_of) {
+function isReviewWork(r) {
   if (r.first_review || lib.isReviewer(r.agent_type)) return true;
-  if (retryOf != null) return false;
-  if (reviews && reviews.length) return true;
+  if (r.retry_of != null) return false;
+  if (r.reviews && r.reviews.length) return true;
   return ['review', 're-review'].includes(wordRole(r));
 }
 
-function linkGraph(recs, read = readText) {
+function linkGraph(recs) {
   const linked = recs.filter(hasRunBrief);
   const byBrief = new Map();
   for (const r of linked) byBrief.set(r.brief, [...(byBrief.get(r.brief) || []), r]);
   const at = (r, n) => byBrief.get(path.join(path.dirname(r.brief), `brief-${n}.md`)) || [];
-  const declared = (reviews, retryOf) => ({ reviews: reviews || [], retryOf: retryOf != null ? [retryOf] : [], source: 'structured' });
-  const linksOf = (r) => {
-    if (Array.isArray(r.reviews) || r.retry_of != null) return declared(r.reviews, r.retry_of);
-    const text = read(r.brief);
-    if (!text) return null;
-    const lines = lib.briefLinks(text);
-    if (lines.reviews || lines.retry_of != null) return declared(lines.reviews, lines.retry_of);
-    const cited = [...new Set([...text.matchAll(/(?<![\w-])(?:report|brief)-(\d+)\.md/g)].map((m) => +m[1]))];
-    return { reviews: cited, retryOf: cited, source: 'inferred' };
-  };
-  const linksById = new Map(linked.map((r) => [r.agent_id, linksOf(r)]));
-  // Only declared links say what a spawn is: an inferred one lists every brief its prose cites.
-  const isReview = (r) => {
-    const links = linksById.get(r.agent_id);
-    return links && links.source === 'structured' ? isReviewWork(r, links.reviews, links.retryOf[0]) : isReviewWork(r);
-  };
   const push = (m, k, v) => m.set(k, [...(m.get(k) || []), v]);
   const reviewsOf = new Map();
   const retriesOf = new Map();
   const retries = new Set();
   for (const r of linked) {
-    const links = linksById.get(r.agent_id);
+    const { links } = r;
     if (!links) continue;
-    if (isReview(r)) {
-      for (const work of links.reviews.flatMap((n) => at(r, n)).filter((x) => !isReview(x))) push(reviewsOf, work.agent_id, { review: r, work, source: links.source });
+    if (isReviewWork(r)) {
+      for (const work of links.reviews.flatMap((n) => at(r, n)).filter((x) => !isReviewWork(x))) push(reviewsOf, work.agent_id, { review: r, work, source: links.source });
       continue;
     }
-    const answered = links.retryOf.flatMap((n) => at(r, n)).filter(isReview);
+    const answered = links.retryOf.flatMap((n) => at(r, n)).filter(isReviewWork);
     if (answered.length || (links.source === 'structured' && links.retryOf.length)) retries.add(r.agent_id);
     for (const review of answered) push(retriesOf, review.agent_id, r);
   }
-  return { reviewsOf, retriesOf, retries, isReview };
+  return { reviewsOf, retriesOf, retries };
 }
 
 function firstPass(recs, read = readText) {
-  const { reviewsOf, retries } = linkGraph(recs, read);
+  const { reviewsOf, retries } = linkGraph(resolveLinks(recs, read));
   const tiers = new Map();
   for (const [workId, links] of reviewsOf) {
     if (retries.has(workId)) continue;
@@ -323,7 +327,8 @@ function firstPass(recs, read = readText) {
 // so their spend is returned apart as `outside`. An approved change with a spawn that has no price
 // or tokens is counted in `unpriced`: summed without it, it would look cheap and pull the median down.
 function changeCosts(recs, read = readText) {
-  const { reviewsOf, retriesOf, retries, isReview } = linkGraph(recs, read);
+  const resolved = resolveLinks(recs, read);
+  const { reviewsOf, retriesOf, retries } = linkGraph(resolved);
   const chains = [];
   for (const [rootId, links] of reviewsOf) {
     if (retries.has(rootId)) continue;
@@ -347,12 +352,12 @@ function changeCosts(recs, read = readText) {
     const version = versionOf(root.model);
     const t = tiers.get(version) || { approved: [], unpriced: 0, rounds: [], open: 0, noLine: 0 };
     // shortcut: parallel reviews of one round are ordered by spawn time, so a block spawned before an approve reads as approved; group by round if that pattern appears.
-    const last = members.filter(isReview).sort((a, b) => (a.ts || '').localeCompare(b.ts || '')).pop();
+    const last = members.filter(isReviewWork).sort((a, b) => (a.ts || '').localeCompare(b.ts || '')).pop();
     if (last && last.review && last.review.verdict === 'approve') {
       if (members.some((m) => costOf(m) === null)) t.unpriced += 1;
       else t.approved.push(members.reduce((sum, m) => sum + costOf(m) / share.get(m.agent_id), 0));
       // Each fix round is checked by a re-review, a new agent or the reviewer resumed by SendMessage.
-      t.rounds.push(members.filter(isReview).reduce((sum, m) => sum + 1 + (m.resumes || 0), 0) - 1);
+      t.rounds.push(members.filter(isReviewWork).reduce((sum, m) => sum + 1 + (m.resumes || 0), 0) - 1);
     } else if (last && last.review) {
       t.open += 1;
     } else {
@@ -360,7 +365,7 @@ function changeCosts(recs, read = readText) {
     }
     tiers.set(version, t);
   }
-  const loose = recs.filter((r) => hasRunBrief(r) && (isReview(r) || retries.has(r.agent_id)) && !share.has(r.agent_id));
+  const loose = resolved.filter((r) => hasRunBrief(r) && (isReviewWork(r) || retries.has(r.agent_id)) && !share.has(r.agent_id));
   const outside = { n: loose.length, cost: 0, unpriced: 0 };
   for (const r of loose) addCost(outside, r);
   return { tiers, outside };
@@ -473,7 +478,7 @@ function roleOf(r) {
 
 function buildReport(records, info) {
   const kind = kindOf(records);
-  const recs = records.map((r) => {
+  const recs = resolveLinks(records).map((r) => {
     const role = roleOf(r);
     return { ...r, originKind: kind(r), version: versionOf(r.model), roleKey: role && r.model ? `${familyOf(r.model)} ${role}` : null };
   });
@@ -625,8 +630,9 @@ function compareUsage(projectsDir, cutoffMs, beforeDays, nowMs) {
       const period = periodFor(firstTs, cutoffMs, beforeStartMs);
       if (period) {
         periods[period].subCount += 1;
-        const fileCost = messages.reduce((s, msg) => s + (costOf({ model: msg.model, tokens: usageOf(msg.usage) }) || 0), 0);
-        periods[period].subCosts.push(fileCost);
+        const costs = messages.map((msg) => costOf({ model: msg.model, tokens: usageOf(msg.usage) }));
+        // A partly priced total would understate the subagent, so it is left out like an unpriced one.
+        if (costs.length && !costs.includes(null)) periods[period].subCosts.push(costs.reduce((a, b) => a + b, 0));
       }
     }
   }
