@@ -13,9 +13,12 @@ const TRIGGER = [
   'plan or brainstorm is not authorisation to execute. Every Agent call passes `model`.',
 ].join('\n');
 
-const sessionStartOutput = () => ({
-  hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TRIGGER },
-});
+function sessionStartOutput() {
+  const out = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TRIGGER } };
+  const fault = lib.configError();
+  if (fault) out.systemMessage = `delegate: ${lib.configPath()} does not parse (${fault}), so the defaults apply: guardMode warn, backstop off.`;
+  return out;
+}
 
 if (require.main === module) lib.runHook('session-start', sessionStartOutput);
 

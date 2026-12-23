@@ -91,3 +91,14 @@ test('manualSection returns the manual section verbatim, or a bare heading', () 
   writeAdapter(info.adapterPath, info, '## Manual\n- keep me\n- and me\n');
   assert.strictEqual(p.manualSection(info.adapterPath), '## Manual\n- keep me\n- and me\n');
 });
+
+test('the adapter prompt is filled from the printed JSON alone, plugin root included', () => {
+  const info = load(mkTmpConfig()).adapterInfo(repo());
+  assert.strictEqual(info.pluginRoot, path.resolve(__dirname, '..', '..'));
+  const prompt = fs.readFileSync(path.join(info.pluginRoot, 'skills', 'delegate', 'adapter-prompt.md'), 'utf8');
+  const placeholders = [...new Set([...prompt.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))];
+  assert.ok(placeholders.includes('pluginRoot'));
+  for (const name of placeholders) assert.ok(name in info, name);
+  // Claude Code substitutes this variable in SKILL.md only: a subagent's Bash sees it empty.
+  assert.doesNotMatch(prompt, /CLAUDE_PLUGIN_ROOT/);
+});

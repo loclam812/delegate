@@ -69,7 +69,7 @@ function adapterInfo(cwd) {
     storedHash = m ? m[1] : null;
     status = storedHash === hash ? 'fresh' : 'stale';
   }
-  return { root, slug, adapterPath, sourceHash: hash, storedHash, status, sourceFiles: sourceFiles(root) };
+  return { root, slug, adapterPath, sourceHash: hash, storedHash, status, sourceFiles: sourceFiles(root), pluginRoot: path.resolve(__dirname, '..') };
 }
 
 function manualSection(adapterPath) {
