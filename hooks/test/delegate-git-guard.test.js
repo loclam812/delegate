@@ -97,6 +97,18 @@ test('a long command line is checked fast', () => {
   assert.ok(Date.now() - started < 3000);
 });
 
+test('a long run of words after a runner is checked fast', () => {
+  const { writingGit: check } = require('../delegate-git-guard');
+  const started = Date.now();
+  assert.strictEqual(check(`xargs git ${'branch '.repeat(24000)}-a`), true);
+  assert.strictEqual(check(`bash -c "git log ${'branch -a '.repeat(24000)}"`), false);
+  assert.strictEqual(check(`xargs ${'git branch -a '.repeat(24000)}`), false);
+  assert.strictEqual(check(`bash -c "git log ${'a '.repeat(100000)}"; git push`), true);
+  assert.strictEqual(check(`xargs ${'git 2> '.repeat(18000)}`), false);
+  assert.strictEqual(check(`xargs ${'git -c '.repeat(28000)}`), false);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
 test('git after a shell keyword, behind a quoted option value, or a ref or worktree write is denied', () => {
   for (const command of [
     'while true; do git add .; done',
@@ -114,4 +126,98 @@ test('git after a shell keyword, behind a quoted option value, or a ref or workt
   }
   assert.strictEqual(run('git -C "my dir" status'), null);
   assert.strictEqual(run('git worktree list'), null);
+});
+
+const { writingGit } = require('../delegate-git-guard');
+
+const DENIED = {
+  'every write verb': ['add', 'stage', 'commit', 'push', 'pull', 'reset', 'rebase', 'merge', 'cherry-pick', 'revert', 'restore', 'clean', 'checkout',
+    'switch', 'am', 'apply', 'rm', 'mv', 'update-index', 'update-ref', 'symbolic-ref', 'bisect', 'checkout-index', 'read-tree'].map((verb) => `git ${verb} x`),
+  stash: ['git stash', 'git stash push', 'git stash pop', 'git stash drop'],
+  worktree: ['git worktree remove x', 'git worktree prune', 'git worktree move a b'],
+  tag: ['git tag v1', ...['-d', '--delete', '-a', '--annotate', '-s', '--sign', '-f', '--force', '-m', '-F'].map((flag) => `git tag ${flag}`)],
+  branch: ['git branch new', 'git branch new main', 'git branch -dr origin/x', 'git branch --set-upstream-to=origin/m', 'git branch --track n origin/m',
+    ...['-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force', '-u', '--set-upstream-to', '--unset-upstream',
+      '--edit-description', '-t'].map((flag) => `git branch ${flag}`)],
+  separators: ['ls\ngit push', 'ls; git push', 'ls && git push', 'ls || git push', 'ls | git push', 'ls & git push', 'echo $(git push)',
+    'echo `git push`', '(git push)', 'echo "$(git push)"', 'echo x"$(git push)"', 'out="$(cd "$DIR" && git push)"'],
+  'line continuation': ['git \\\npush origin main', 'git -C . \\\ncommit -m x', 'git pu\\\nsh', 'ls && \\\ngit push'],
+  'shell keywords': ['if git push; then :; fi', 'if x; then git push; fi', 'if x; then :; else git push; fi', 'while git push; do :; done',
+    'for f in a; do git add f; done', '! git push', '{ git push; }'],
+  quoting: ["FOO='a b' git push", 'GIT_EDITOR="vim -f" git commit', 'git "push"', 'git pu"sh"', '\\git push', 'git -c "a b" push'],
+  wrappers: ['env git push', 'env -i git push', 'env -u HOME git push', 'env FOO="a b" git push', 'env -S "git push"', 'sudo -u me git push',
+    'sudo --chdir d git push', 'timeout 60 git push', 'timeout -s KILL 60 git push', 'nice -n 5 git push', 'time -p git push', 'nohup git push',
+    'command git push', 'exec git push', 'echo a.js | xargs git add', 'xargs -n 1 git add', 'xargs --max-args 1 git add', 'xargs -I {} git add {}',
+    'sudo timeout 5 env git push'],
+  redirects: ['>/dev/null git push', '2>&1 git push', '> out.txt git push', '&>log git push', '<in git commit -F -', 'sudo 2>/dev/null git push',
+    'git 2>/dev/null push'],
+  'shell strings': ['bash -c "git push"', "sh -c 'git commit -m x'", 'zsh -c "git push"', 'eval "git push"', 'eval git push', 'bash -lc "cd x && git push"',
+    'sudo bash -c "git push"', 'xargs sh -c "git add ."', 'bash -c "sh -c \'git push\'"', 'bash -c "bash -c \\"git push\\""',
+    'bash -c \'git -C "my dir" commit -m x\'', "timeout 5 git -c 'user.name=A B' push"],
+  heredocs: ['bash <<EOF\ngit push\nEOF', "cat <<'EOF' | bash\ngit push\nEOF", 'bash -c "$(cat <<\'EOF\'\ngit push\nEOF\n)"',
+    'gh pr create --body "$(cat <<\'EOF\'\nsay "a don\'t b"\nEOF\n)" && git commit -m \'x\''],
+  'an escaped quote or space': ["GIT_AUTHOR_NAME=O\\'Brien git push", "git -C /tmp/Bob\\'s push", 'git -c user.name=O\\\'Brien commit -m "don\'t"',
+    "GIT_AUTHOR_NAME=O\\'Brien git stage .", 'git -C my\\ dir push'],
+  'a newline that does not continue the line': ['# note \\\ngit push', 'echo a\\\\\ngit push', '# note \\\ngit stage .'],
+  'a substitution inside the call': ['git -C "$(git rev-parse --show-toplevel)" add .', 'git -C "$(pwd)" push', 'GIT_COMMITTER_DATE="$(date)" git commit -m "x"',
+    'GIT_DIR=$(pwd)/.git git commit -m x', 'git -C `pwd` push', 'timeout 60 git -C "$(pwd)" push', 'git -C "$(dirname "$(pwd)")" push'],
+  'an & beside a redirect': ['echo \\>& git push', 'echo \\>& git stage .', 'sudo &>/dev/null git push'],
+  'more wrappers': ['gtimeout 60 git push', 'dash -c "git push"', 'ksh -c "git push"', 'stdbuf -oL git push', 'caffeinate -i git push', 'setsid git push',
+    'doas git push', 'rtk git push', '/bin/bash -c "git push"', '/usr/bin/env git push', "bash -c $'git push'"],
+  'a redirect with its target apart': ['git 2> /dev/null push', 'git > out push', '>& /dev/null git push'],
+  'more shell keywords': ['if x; then :; elif git push; then :; fi', 'until git push; do :; done'],
+  'an option that takes a value': ['--git-dir', '--work-tree', '--namespace', '--config-env'].map((option) => `git ${option} d push`),
+  'quoted code that the word count hid': ['sudo -p "" bash -c "git push"', 'bash -c "git push" ""', "bash -c 'git stash' ''", 'bash -c "git add ." "" ""',
+    'bash -c "GIT_EDITOR=\\"vim -f\\" git -C \\"my dir\\" commit"', 'eval git "push origin main"'],
+  'a separator inside a quoted value': ['GIT_SEQUENCE_EDITOR="sed -i \'s/pick/edit/;s/a/b/\'" git rebase -i HEAD~2', 'git -c user.name="A (B)" commit -m x',
+    'git -c user.name="A & B" commit -m x', 'git -C "my dir (1)" push', 'git -C "/tmp/R&D" push', 'bash -c "cd x && git -c user.name=\\"A B\\" commit -m z"'],
+  'a redirect glued to the verb': ['git push>/dev/null 2>&1', 'git stash>/dev/null', 'timeout 5 git push>/dev/null', 'bash -c "git push>/dev/null 2>&1"',
+    'git >& /dev/null push', 'git &>/dev/null push'],
+  'more of the above': ['git -C $(pwd) \\\npush', '# note \\\ngit -C $(pwd) push', 'echo \\>& git -c user.name="A B" commit', 'xargs git add grep', 'bash -c "git branch -a -d x"',
+    'git -C $(dirname $(dirname $(pwd))) push', ...['command', 'exec', 'nohup'].map((runner) => `${runner} git -c user.name="A B" commit`)],
+  'a quote before or around the call that shifts the pairing': ['# Let\'s squash\nGIT_SEQUENCE_EDITOR="sed -i \'2s/pick/squash/;3s/pick/squash/\'" git rebase -i HEAD~3',
+    'bash -c \'git -C "/tmp/a (b)" add -A\'', 'bash -c "git -C \'/tmp/a (b)\' add -A"', 'bash -c \'git -c user.name="A (B)" -c user.email=a@b commit -m x\'',
+    'bash -c "git -c user.name=\\"A (B)\\" commit -m x"', "git -C '/a (b)' add .", 'GIT_SEQUENCE_EDITOR="sed -i \'s|pick|edit|\'" git rebase -i HEAD~2',
+    'git -C "a(b" push', 'git -C "a)b" push', 'git -C "a\nb" push', 'git commit<msg.txt -F -'],
+  'the clobber redirect': ['git >| /dev/null push', '>| out git push'],
+  'a path named like a searcher in an assignment': ['timeout 5 env EDITOR=/bin/grep git commit'],
+  'a branch flag after --sort': ['git branch --sort -d x', 'git branch --sort -D'],
+  'history and sparse checkout': ['git filter-branch --tree-filter x', 'git sparse-checkout set a', 'git sparse-checkout disable'],
+  'the last option the cap still reads': [`timeout 5 git ${'-x '.repeat(40)}push`],
+  apply: ['git apply x.patch', 'git apply --index x.patch', 'git apply --check --apply x.patch', 'git apply -R x.patch'],
+};
+
+const PASSED = ['git log', 'git status', 'git diff', 'git -C sub log', 'git stash list', 'git tag -l', 'git branch -a', 'git branch -vv',
+  'git branch --show-current', 'git worktree list', 'timeout 5 git log', 'env -i git status', 'xargs grep git', 'echo git push',
+  'grep -rn "git push" .', 'bash -c "git log"', 'bash script.sh', 'sudo -u git ls', '>/dev/null git log', 'git log 2>&1', 'ls > git',
+  "FOO='git push' ls", 'git \\\nstatus', 'command -v git', 'npm run git-push', 'cat .gitignore',
+  "find . -name '*.md' -print0 | xargs -0 grep -l 'git commit'", "git ls-files | xargs grep -ln 'git commit'", "time grep -rn 'git push' .",
+  'timeout 60 rg "git add" hooks', 'xargs grep git push', 'time git log --grep add', 'timeout 10 git log --grep merge', 'timeout 30 git log -S checkout',
+  'env GIT_PAGER=cat git log -- clean', 'env git help commit', 'rtk git status', 'git apply --check x.patch', 'git apply --stat x.patch',
+  "git tag --sort=-creatordate --format='%(refname:short)'", 'git tag --format="%(refname)"', 'timeout 30 git log --format="%h %s" --grep merge',
+  'timeout 30 git log --format="%h %s" -S commit', 'time git log --grep "merge branch"', 'rtk git log --grep "add x"', 'time git grep -n "git add"',
+  "timeout 10 git grep 'git commit'", "xargs -0 git grep -n 'git add'", 'xargs egrep -l "git add"', 'xargs fgrep -l "git add"', 'xargs /usr/bin/grep -l "git add"',
+  'git --work-tree push status', 'git apply --numstat x', 'git apply --summary x', 'git tag --list v1', "git log --grep '(add|commit)' --oneline",
+  "timeout 20 git -C /x/y grep -n 'git commit'", 'rtk git -C dir grep -n "git add"', 'rtk git --no-pager grep -n "git push"', 'git stash "list"',
+  'bash -c "git stash list"',
+  'git branch --sort -committerdate', 'git branch -a --sort -authordate', 'git sparse-checkout list', 'git sparse-checkout check-rules', 'git sparse-checkout -h', 'git log >| out',
+  `timeout 5 git ${'-x '.repeat(41)}push`,
+  "git tag -l 'v*'", 'git -C "$(pwd)" status', 'git -C "$(git rev-parse --show-toplevel)" log', 'git --exec-path'];
+
+test('each write rule and command shape counts as a git write', () => {
+  for (const [rule, commands] of Object.entries(DENIED)) {
+    for (const command of commands) assert.strictEqual(writingGit(command), true, `${rule}: ${JSON.stringify(command)}`);
+  }
+});
+
+test('a command the first reading of this guard denied is still denied', () => {
+  for (const command of ['do git branch "', "$'/usr/bin/git tag eval commit ", 'then git branch commit  \\-', 'ls >& git push', 'git --exec-path d push']) assert.strictEqual(writingGit(command), true, command);
+});
+
+test('reads and near misses are not git writes', () => {
+  for (const command of PASSED) assert.strictEqual(writingGit(command), false, JSON.stringify(command));
+});
+
+test('the denial says what to do when the command only mentions git in text', () => {
+  assert.match(run('cat > r.md <<EOF\ngit push\nEOF').permissionDecisionReason, /Write tool/);
 });

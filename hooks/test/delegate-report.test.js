@@ -707,3 +707,58 @@ test('a brief a review only cites links it but does not turn it into other work'
   const recs = [agent('i1', 1, run), agent('r2', 2, run, { description: '[delegate:t] review task 1' })];
   assert.strictEqual(r.firstPass(recs, () => 'Read report-1.md.').get('sonnet 5.5').noLine, 1);
 });
+
+function writeBriefs(dir, briefs) {
+  const run = path.join(dir, 'runs', 'p', '2026-12-23-j');
+  fs.mkdirSync(run, { recursive: true });
+  for (const [n, text] of Object.entries(briefs)) fs.writeFileSync(path.join(run, `brief-${n}.md`), text);
+  return run;
+}
+
+test('role medians and review value see links added to the brief after the spawn', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const run = writeBriefs(dir, { 1: 'Do it.', 2: '**Reviews:** brief-1\n', 3: '**Retry of:** brief-2\n' });
+  const recs = [agent('i1', 1, run),
+    agent('r2', 2, run, { description: '[delegate:t] check task 1', model: 'claude-opus-5-5' }),
+    agent('i3', 3, run, { description: '[delegate:t] review findings round 1', model: 'claude-haiku-5-5' })];
+  const text = report(r, recs);
+  assert.match(text, /^- opus review: needs 5, has 1$/m);
+  assert.match(text, /^- haiku implementer: needs 5, has 1$/m);
+  assert.match(text, /^- general-purpose opus: 1 reviews/m);
+  assert.doesNotMatch(text, /^- general-purpose haiku: /m);
+});
+
+test('a readable brief overrides the links logged at spawn time', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-k';
+  const texts = { 'brief-2.md': '**Reviews:** report-1.md\n', 'brief-3.md': '**Reviews:**\n\n**Requirements:** same recipe as brief-1\n' };
+  const read = (file) => texts[path.basename(file)] ?? null;
+  const stale = [agent('i1', 1, run), reviewer('r2', 2, run, 'approve', { reviews: [] })];
+  assert.strictEqual(r.firstPass(stale, read).get('sonnet 5.5').approve, 1);
+  const swallowed = [agent('i3', 3, run, { reviews: [1], retry_of: null }), reviewer('r4', 4, run, 'approve', { reviews: [3] })];
+  assert.strictEqual(r.firstPass(swallowed, read).get('sonnet 5.5').approve, 1);
+
+  const retryTexts = { 'brief-1.md': '**Retry of:**\n\n**Requirements:** same recipe as brief-9\n', 'brief-3.md': '**Reviews:** brief-1\n', 'brief-6.md': 'see report-5.md' };
+  const readRetry = (file) => retryTexts[path.basename(file)] ?? null;
+  const staleRetry = [agent('i1', 1, run, { retry_of: 9 }), agent('r3', 3, run, { description: '[delegate:t] check', retry_of: 9, review: null })];
+  assert.strictEqual(r.firstPass(staleRetry, readRetry).get('sonnet 5.5').noLine, 1);
+  const inferred = [agent('i5', 5, run), agent('r6', 6, run, { retry_of: 9, description: '[delegate:t] review a', review: null })];
+  assert.strictEqual(r.firstPass(inferred, readRetry).get('sonnet 5.5').inferred, 1);
+});
+
+test('compareUsage leaves a subagent with no known price out of the per-subagent costs', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const projectsDir = path.join(dir, 'projects');
+  const msg = (id, model) => ({ type: 'assistant', timestamp: '2026-01-17T00:00:00Z', message: { id, model, usage: { output_tokens: 200000 } } });
+  const sub = (name, lines) => writeJsonl(path.join(projectsDir, 'p1', 's1', 'subagents', `agent-${name}.jsonl`), lines);
+  sub('a', [msg('a1', 'claude-haiku-4-5')]);
+  sub('b', [msg('b1', 'claude-future-9')]);
+  sub('c', [msg('c1', 'claude-future-9')]);
+  sub('d', [msg('d1', 'claude-haiku-4-5'), msg('d2', 'claude-future-9')]);
+  sub('e', [{ type: 'user', timestamp: '2026-01-17T00:00:00Z', message: { role: 'user', content: 'x' } }]);
+  const { after } = r.compareUsage(projectsDir, Date.parse('2026-01-15'), 14, Date.parse('2026-01-20'));
+  assert.deepStrictEqual([after.subCosts, after.subCost], [[1], 2]);
+  assert.deepStrictEqual(after.unpriced, { 'claude-future-9': 3 });
+});
