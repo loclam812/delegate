@@ -667,3 +667,43 @@ test('review value and the spend in no change count spawns that have no price', 
   assert.match(text, /^- code-reviewer other: 1 reviews, \$0\.00, 1 n\/a, REVIEW line 1\/1.*; n\/a per fixed C\/H\/M$/m);
   assert.match(text, /^- review and fix-round spend in no change: \$1\.00, 2 n\/a over 3 spawns/m);
 });
+
+test('a link line that says nothing applies is not replaced by the briefs the prose cites', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-g';
+  const texts = { 'brief-3.md': '**Reviews:** n/a\n\n**Retry of:** n/a\n\nFollow the convention in report-2.md.\n',
+    'brief-5.md': '**Reviews:** the full branch diff\n\nRead report-1.md and report-3.md.\n' };
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }), sreviewer('r2', 2, run, 'approve', { tokens: usd(1), reviews: [1], review: APPROVE }),
+    agent('i3', 3, run, { tokens: usd(1) }), sreviewer('r4', 4, run, 'approve', { tokens: usd(1), reviews: [3], review: APPROVE }),
+    sreviewer('r5', 5, run, 'fix', { tokens: usd(1), review: { ...APPROVE, verdict: 'fix', H: 1 } })];
+  const read = (file) => texts[path.basename(file)] ?? null;
+  assert.strictEqual(r.firstPass(recs, read).get('sonnet 5.5').n, 2);
+  assert.deepStrictEqual(cents(r.changeCosts(recs, read).tiers.get('sonnet 5.5').approved), [200, 200]);
+});
+
+test('every role word the skill prescribes decides the role when it comes first', () => {
+  const r = load(mkTmpConfig());
+  const role = (description) => r.roleOf({ description, agent_type: 'general-purpose' });
+  const skill = fs.readFileSync(path.join(__dirname, '..', '..', 'skills', 'delegate', 'SKILL.md'), 'utf8');
+  const words = [.../then the role word:([^.]*)\./.exec(skill)[1].matchAll(/`([\w-]+)`/g)].map((m) => m[1]);
+  const want = { implement: 'implementer', fix: 'implementer', review: 'review', 're-review': 're-review', research: 'research', locate: 'locator' };
+  assert.deepStrictEqual(words.sort(), Object.keys(want).sort());
+  for (const w of words) assert.strictEqual(role(`[delegate:t] ${w} the review, audit, find and batch page`), want[w], w);
+  assert.strictEqual(role('apply review fixes'), 'implementer');
+});
+
+test('research that cites a report never counts as a review of it', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-h';
+  const recs = [agent('i1', 1, run, { tokens: usd(1) }), sreviewer('r2', 2, run, 'approve', { tokens: usd(1), reviews: [1], review: APPROVE }),
+    agent('s3', 3, run, { tokens: usd(1), description: '[delegate:t] research how the review page loads' })];
+  const read = (file) => (path.basename(file) === 'brief-3.md' ? 'Background: report-1.md.' : null);
+  assert.deepStrictEqual(cents(r.changeCosts(recs, read).tiers.get('sonnet 5.5').approved), [200]);
+});
+
+test('a brief a review only cites links it but does not turn it into other work', () => {
+  const r = load(mkTmpConfig());
+  const run = '/runs/p/2026-12-23-i';
+  const recs = [agent('i1', 1, run), agent('r2', 2, run, { description: '[delegate:t] review task 1' })];
+  assert.strictEqual(r.firstPass(recs, () => 'Read report-1.md.').get('sonnet 5.5').noLine, 1);
+});

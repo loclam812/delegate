@@ -49,12 +49,14 @@ function linkLine(text, label) {
   return m && m[1].trim() && !m[1].startsWith('<') ? m[1] : null;
 }
 
-// [] is a declared whole-branch review. A line that names no brief any other way (`report-1.md`,
-// `task 2`) links nothing, so it counts as absent: the guard reminds and the report infers the link.
+// [] declares that no brief's work is reviewed (`whole branch`, `n/a`). A line that points at work
+// some other way (`report-1.md`, `task 2`) counts as absent: the guard reminds and the report infers the link.
+const UNNAMED_WORK = /\b(?:report|brief|task|t)s?[\s_-]*\d|^\s*\d/i;
+
 function reviewedBriefs(line) {
   if (line === null) return null;
   const numbers = briefNumbers(line);
-  return numbers.length || /whole[ -]branch/i.test(line) ? numbers : null;
+  return numbers.length || /whole[ -]branch/i.test(line) || !UNNAMED_WORK.test(line) ? numbers : null;
 }
 
 function briefLinks(text) {

@@ -193,10 +193,10 @@ test('briefLinks reads the Reviews and Retry of lines, null when a line is absen
   assert.deepStrictEqual(lib.briefLinks('Fix what report-4.md lists.'), { reviews: null, retry_of: null });
 });
 
-test('a Reviews line that names no brief and is not a whole-branch review counts as absent', () => {
+test('a Reviews line that points at work without a brief name counts as absent, any other wording links nothing', () => {
   const lib = freshLib(mkTmpConfig());
-  for (const line of ['report-1.md', 'task 2', 'none', '']) assert.strictEqual(lib.briefLinks(`**Reviews:** ${line}\n`).reviews, null, line);
-  for (const line of ['whole branch', 'the whole-branch diff', '`Whole branch`']) assert.deepStrictEqual(lib.briefLinks(`**Reviews:** ${line}\n`).reviews, [], line);
+  for (const line of ['report-1.md', 'task 2', 'Tasks 1 and 3', 'T2', 'brief 3', '1, 3', '']) assert.strictEqual(lib.briefLinks(`**Reviews:** ${line}\n`).reviews, null, line);
+  for (const line of ['whole branch', 'the whole-branch diff (tasks 1-4)', 'the full branch diff', 'main...HEAD', 'PR 12', 'n/a', 'none']) assert.deepStrictEqual(lib.briefLinks(`**Reviews:** ${line}\n`).reviews, [], line);
 });
 
 test('a blank link line never reads the next line of the brief', () => {

@@ -26,7 +26,7 @@ Run `node "${CLAUDE_PLUGIN_ROOT}/hooks/delegate-project.js"`.
 
 - `fresh`: read `adapterPath`.
 - `missing` or `stale`: dispatch one generation agent (`model: "sonnet"`, description
-  `[delegate:adapter] <slug>`), with the prompt from `${CLAUDE_PLUGIN_ROOT}/skills/delegate/adapter-prompt.md`
+  `[delegate:adapter] research <slug>`), with the prompt from `${CLAUDE_PLUGIN_ROOT}/skills/delegate/adapter-prompt.md`
   filled with the JSON's values. It returns one line. Then read the adapter. Tell the user in
   one line that it was generated.
 - On failure, continue with the defaults below, and say so.

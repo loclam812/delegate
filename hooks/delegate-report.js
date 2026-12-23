@@ -230,14 +230,27 @@ const hasRunBrief = (r) => Boolean(r.brief) && path.isAbsolute(r.brief);
 // The `[delegate:<slug>]` tag names the run, not the role: a run named review-x has implementers too.
 const taskText = (r) => (r.description || '').replace(/^\[delegate:[^\]]*\]\s*/, '');
 
-// What the spawn did or declared outranks its description. In a description the first task word
-// decides: `fix review findings` is work, `review fix round 1` is a review.
+// The first of these words in a description decides its role: `fix review findings` is work,
+// `review fix round 1` is a review. SKILL.md prescribes them for the start of a description.
+const ROLE_WORDS = [
+  ['re-review', /^re-?review/i],
+  ['review', /^(review|audit)/i],
+  ['implementer', /^(implement|fix|migrate|apply)/i],
+  ['research', /^research/i],
+  ['locator', /^(locate|find)/i],
+];
+
+function wordRole(r) {
+  const word = /\b(re-?review|review|audit|implement|migrate|(fix|apply|research|locate|find)\b)/i.exec(taskText(r));
+  return word ? ROLE_WORDS.find(([, re]) => re.test(word[0]))[0] : null;
+}
+
+// What the spawn did or declared outranks its description.
 function isReviewWork(r, reviews = r.reviews, retryOf = r.retry_of) {
   if (r.first_review || lib.isReviewer(r.agent_type)) return true;
   if (retryOf != null) return false;
   if (reviews && reviews.length) return true;
-  const word = /\b(re-?review|review|audit|implement|fix\b|migrate)/i.exec(taskText(r));
-  return Boolean(word) && /review|audit/i.test(word[1]);
+  return ['review', 're-review'].includes(wordRole(r));
 }
 
 function linkGraph(recs, read = readText) {
@@ -438,11 +451,11 @@ function kindOf(records) {
 }
 
 const LOCATOR_TYPES = /^(Explore|caveman:cavecrew-investigator)$/;
+// For a description with no role word. "map" is left out: coverage maps and key maps are research,
+// and counting them made locators look costly.
 const ROLES = [
-  // "map" is left out: coverage maps and key maps are research, and counting them made locators look costly.
-  ['locator', /\b(locate|find)\b/i],
-  ['implementer', /implement|\bfix\b|migrate|\bport\b|apply|sweep|batch/i],
-  ['research', /research|investigat|analy[sz]/i],
+  ['implementer', /\bport\b|sweep|batch/i],
+  ['research', /investigat|analy[sz]/i],
 ];
 
 // Lines logged before descriptions were recorded have no role and stay out of the role medians.
@@ -452,6 +465,8 @@ function roleOf(r) {
   if (isReviewWork(r)) return /re-?review/i.test(text) ? 're-review' : 'review';
   if (r.retry_of != null) return 'implementer';
   if (LOCATOR_TYPES.test(r.agent_type || '')) return 'locator';
+  const byWord = wordRole(r);
+  if (byWord) return byWord;
   const hit = ROLES.find(([, re]) => re.test(text));
   return hit ? hit[0] : 'other';
 }
