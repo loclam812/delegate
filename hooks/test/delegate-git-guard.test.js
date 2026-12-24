@@ -97,16 +97,50 @@ test('a long command line is checked fast', () => {
   assert.ok(Date.now() - started < 3000);
 });
 
-test('a long run of words after a runner is checked fast', () => {
+// Set lookups stand in for time: the guard spends one on each option it skips, each verb it tries
+// and each argument it checks, and their number does not move with the load on the machine the way
+// a clock does.
+function lookups(budget, fn) {
+  const has = Set.prototype.has;
+  let count = 0;
+  Set.prototype.has = function counted(value) {
+    count += 1;
+    if (count > budget) throw new Error(`more than ${budget} Set lookups`);
+    return has.call(this, value);
+  };
+  try {
+    fn();
+  } finally {
+    Set.prototype.has = has;
+  }
+  return count;
+}
+
+test('a long run of words after a runner costs a bounded number of lookups', () => {
   const { writingGit: check } = require('../delegate-git-guard');
-  const started = Date.now();
-  assert.strictEqual(check(`xargs git ${'branch '.repeat(24000)}-a`), true);
-  assert.strictEqual(check(`bash -c "git log ${'branch -a '.repeat(24000)}"`), false);
-  assert.strictEqual(check(`xargs ${'git branch -a '.repeat(24000)}`), false);
-  assert.strictEqual(check(`bash -c "git log ${'a '.repeat(100000)}"; git push`), true);
-  assert.strictEqual(check(`xargs ${'git 2> '.repeat(18000)}`), false);
-  assert.strictEqual(check(`xargs ${'git -c '.repeat(28000)}`), false);
-  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  // Each of these multiplies the texts the command is read as, and every text repeats the long segment before it.
+  const manyTexts = ` ; echo 'c;d' $(e) \\"f;g\\" \\\n h`;
+  const started = process.cpuUsage();
+  let total = 0;
+  for (const [command, expected] of [
+    [`xargs git ${'branch '.repeat(24000)}-a`, true],
+    [`bash -c "git log ${'branch -a '.repeat(24000)}"`, false],
+    [`xargs ${'git branch -a '.repeat(24000)}`, false],
+    [`bash -c "git log ${'a '.repeat(100000)}"; git push`, true],
+    [`xargs ${'git 2> '.repeat(18000)}`, false],
+    [`xargs ${'git -c '.repeat(28000)}`, false],
+    [`xargs ${'git branch -a '.repeat(2000)}${manyTexts}`, false],
+  ]) {
+    let result;
+    // The dearest of these inputs, `git branch -a` over and over, costs 27 a word.
+    total += lookups(40 * command.split(/\s+/).length, () => { result = check(command); });
+    assert.strictEqual(result, expected, command.slice(0, 60));
+  }
+  assert.ok(total > 1e6, `${total} lookups: the guard no longer works through Set lookups, so the budget above measures nothing`);
+  // Processor time covers what lookups do not see, a slow pattern or a copy. Unlike the clock it
+  // leaves out the wait for a busy machine; the hook itself has 5 s.
+  const { user, system } = process.cpuUsage(started);
+  assert.ok(user + system < 3e6, `took ${(user + system) / 1000} ms of processor time`);
 });
 
 test('git after a shell keyword, behind a quoted option value, or a ref or worktree write is denied', () => {
