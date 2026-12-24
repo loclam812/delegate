@@ -763,6 +763,35 @@ test('compareUsage leaves a subagent with no known price out of the per-subagent
   assert.deepStrictEqual(after.unpriced, { 'claude-future-9': 3 });
 });
 
+test('compareUsage counts a message once when a second file repeats it', () => {
+  const dir = mkTmpConfig();
+  const r = load(dir);
+  const projectsDir = path.join(dir, 'projects');
+  const msg = (id, out) => ({ type: 'assistant', timestamp: '2026-01-17T00:00:00Z', message: { id, model: 'claude-haiku-4-5', usage: { output_tokens: out } } });
+  const main = (session, lines) => writeJsonl(path.join(projectsDir, 'p1', `${session}.jsonl`), lines);
+  const sub = (session, name, lines) => writeJsonl(path.join(projectsDir, 'p1', session, 'subagents', `agent-${name}.jsonl`), lines);
+  // A resumed session starts with the messages of the one before; the first copy of m1 holds less of it.
+  main('s1', [msg('m1', 200000)]);
+  main('s2', [msg('m1', 400000), msg('m2', 200000)]);
+  main('s3', [msg('m1', 200000), msg('m2', 200000)]);
+  // One subagent under four sessions, cut short in the first and the last.
+  sub('s0', 'a', [msg('a1', 200000)]);
+  sub('s1', 'a', [msg('a1', 200000), msg('a2', 200000)]);
+  sub('s2', 'a', [msg('a1', 200000), msg('a2', 200000)]);
+  sub('s9', 'a', [msg('a1', 200000)]);
+  // A fork starts with its parent's messages: of the main session (listed before it and after it, the later one with more of m2), of subagent a,
+  // and of subagent z, which has nothing after the fork.
+  sub('s1', 'f', [msg('m1', 200000), msg('f1', 200000)]);
+  sub('s9', 'g', [msg('m2', 600000), msg('g1', 200000)]);
+  sub('s2', 'b', [msg('a1', 200000), msg('b1', 200000)]);
+  sub('s0', 'y', [msg('z1', 200000), msg('y1', 200000)]);
+  sub('s1', 'z', [msg('z1', 200000)]);
+  const { after } = r.compareUsage(projectsDir, Date.parse('2026-01-15'), 14, Date.parse('2026-01-20'));
+  assert.deepStrictEqual([after.mainCost, after.subCost, after.subCount], [5, 7, 6]);
+  // The order follows the directory listing, which is not sorted everywhere.
+  assert.deepStrictEqual([...after.subCosts].sort(), [1, 1, 1, 2, 2, 2]);
+});
+
 test('CLI --compare says how many subagents each median is over and how many it leaves out', () => {
   const dir = mkTmpConfig();
   const msg = (id, model, timestamp) => ({ type: 'assistant', timestamp, message: { id, model, usage: { output_tokens: 200000 } } });
@@ -776,5 +805,5 @@ test('CLI --compare says how many subagents each median is over and how many it 
   sub('d', [msg('d1', 'claude-haiku-4-5', after), msg('d2', 'claude-future-9', after)]);
   sub('e', [{ type: 'user', timestamp: after, message: { role: 'user', content: 'x' } }]);
   const r = spawnSync(process.execPath, [CLI, '--compare=2026-01-15'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: 'utf8' });
-  assert.match(r.stdout, /^Median \$\/subagent samples: before 2 \(1 left out\), after 1 \(3 left out\)\. A subagent with no recorded usage, or with a message from an unpriced model, is left out\.$/m);
+  assert.match(r.stdout, /^Median \$\/subagent samples: before 2 \(1 left out\), after 1 \(3 left out\)\. A subagent with no recorded usage of its own, or with a message from an unpriced model, is left out\.$/m);
 });
