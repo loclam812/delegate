@@ -574,7 +574,7 @@ function parseFileMessages(file) {
     if (entry.type !== 'assistant' || !m || !m.usage || !m.model || m.model === '<synthetic>' || !m.id) continue;
     const out = m.usage.output_tokens || 0;
     const prev = perMessage.get(m.id);
-    if (!prev || out > prev.outputTokens) perMessage.set(m.id, { model: m.model, usage: m.usage, timestamp: ts, outputTokens: out });
+    if (!prev || out > prev.outputTokens) perMessage.set(m.id, { id: m.id, model: m.model, usage: m.usage, timestamp: ts, outputTokens: out });
   }
   return { messages: [...perMessage.values()], firstTs };
 }
@@ -612,29 +612,43 @@ function periodFor(ts, cutoffMs, beforeStartMs) {
 function compareUsage(projectsDir, cutoffMs, beforeDays, nowMs) {
   const beforeStartMs = cutoffMs - beforeDays * DAY_MS;
   const periods = { before: emptyPeriod(beforeDays), after: emptyPeriod((nowMs - cutoffMs) / DAY_MS) };
+  // A resumed session and a fork start with the messages of the session before them, and a subagent
+  // file can sit under two sessions. A message is billed once, so each id counts once, at the largest
+  // output any file holds, and for the main session when a main file holds it.
+  const unique = new Map();
+  const subagents = new Map();
   for (const file of walkJsonl(projectsDir)) {
     const isSub = file.includes(`${path.sep}subagents${path.sep}`);
     const { messages, firstTs } = parseFileMessages(file);
     for (const msg of messages) {
-      const period = periodFor(msg.timestamp, cutoffMs, beforeStartMs);
-      if (!period) continue;
-      const p = periods[period];
-      const cost = costOf({ model: msg.model, tokens: usageOf(msg.usage) });
-      if (cost === null) {
-        p.unpriced[msg.model] = (p.unpriced[msg.model] || 0) + 1;
-        continue;
-      }
-      if (isSub) { p.subCost += cost; addFamily(p.subCostByFamily, familyOf(msg.model), cost); } else { p.mainCost += cost; addFamily(p.mainCostByFamily, familyOf(msg.model), cost); }
+      const held = unique.get(msg.id);
+      const kept = !held || msg.outputTokens > held.outputTokens ? msg : held;
+      unique.set(msg.id, { ...kept, isSub: isSub && (!held || held.isSub) });
     }
-    if (isSub) {
-      const period = periodFor(firstTs, cutoffMs, beforeStartMs);
-      if (period) {
-        periods[period].subCount += 1;
-        const costs = messages.map((msg) => costOf({ model: msg.model, tokens: usageOf(msg.usage) }));
-        // A partly priced total would understate the subagent, so it is left out like an unpriced one.
-        if (costs.length && !costs.includes(null)) periods[period].subCosts.push(costs.reduce((a, b) => a + b, 0));
-      }
+    // The file name carries the agent id: the same name under two sessions is one subagent, read from its longest copy.
+    const known = subagents.get(path.basename(file));
+    if (isSub && (!known || messages.length > known.ids.length)) subagents.set(path.basename(file), { firstTs, ids: messages.map((msg) => msg.id) });
+  }
+  const costs = new Map([...unique.values()].map((msg) => [msg.id, costOf({ model: msg.model, tokens: usageOf(msg.usage) })]));
+  for (const msg of unique.values()) {
+    const period = periodFor(msg.timestamp, cutoffMs, beforeStartMs);
+    if (!period) continue;
+    const p = periods[period];
+    const cost = costs.get(msg.id);
+    if (cost === null) {
+      p.unpriced[msg.model] = (p.unpriced[msg.model] || 0) + 1;
+      continue;
     }
+    if (msg.isSub) { p.subCost += cost; addFamily(p.subCostByFamily, familyOf(msg.model), cost); } else { p.mainCost += cost; addFamily(p.mainCostByFamily, familyOf(msg.model), cost); }
+  }
+  for (const { firstTs, ids } of subagents.values()) {
+    const period = periodFor(firstTs, cutoffMs, beforeStartMs);
+    if (!period) continue;
+    periods[period].subCount += 1;
+    // shortcut: a fork of a subagent still carries its parent's messages in its own figure; only what the main session holds is taken out. Upgrade if forks of subagents grow common.
+    const own = ids.filter((id) => unique.get(id).isSub).map((id) => costs.get(id));
+    // A partly priced total would understate the subagent, so it is left out like an unpriced one.
+    if (own.length && !own.includes(null)) periods[period].subCosts.push(own.reduce((a, b) => a + b, 0));
   }
   return periods;
 }
@@ -657,7 +671,7 @@ function renderCompare(result) {
   const unpriced = [...new Set([...Object.keys(result.before.unpriced), ...Object.keys(result.after.unpriced)])];
   const samples = ['before', 'after'].map((key) => `${key} ${result[key].subCosts.length} (${result[key].subCount - result[key].subCosts.length} left out)`);
   const lines = [header, sep, ...rows, ''];
-  lines.push(`Median $/subagent samples: ${samples.join(', ')}. A subagent with no recorded usage, or with a message from an unpriced model, is left out.`);
+  lines.push(`Median $/subagent samples: ${samples.join(', ')}. A subagent with no recorded usage of its own, or with a message from an unpriced model, is left out.`);
   lines.push(unpriced.length ? `Unpriced models seen: ${unpriced.join(', ')}` : 'Unpriced models seen: none');
   lines.push('', 'Caveat: not a controlled comparison — workload differs between periods; read it as a trend.');
   return lines.join('\n');
