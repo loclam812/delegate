@@ -13,7 +13,7 @@ const KEYWORDS = ['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{'
 const RUNNERS = new Set(['env', 'command', 'sudo', 'doas', 'exec', 'time', 'nohup', 'timeout', 'gtimeout', 'nice', 'stdbuf', 'setsid', 'caffeinate',
   'rtk', 'xargs', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'eval']);
 const SEARCHERS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
-const WORKTREE_WRITES = new Set(['remove', 'prune', 'move']);
+const WORKTREE_WRITES = new Set(['add', 'remove', 'prune', 'move']);
 const TAG_WRITES = new Set(['-d', '--delete', '-a', '--annotate', '-s', '--sign', '-f', '--force', '-m', '-F']);
 const BRANCH_WRITES = new Set(['--delete', '--move', '--copy', '--force', '--set-upstream-to', '--unset-upstream', '--edit-description', '--track']);
 const APPLY_READS = new Set(['--check', '--stat', '--numstat', '--summary']);
@@ -25,9 +25,13 @@ const ARG_LIMIT = 40;
 const isGit = (token) => path.basename(token) === 'git';
 const REDIRECT = /^(?:\d*|&)[<>]/;
 
+// `push>/dev/null` is the verb with a redirect glued on.
+const unglued = (token) => token && token.replace(/(?<=.)[<>].*/, '');
+
 const WRITES_BY_ARGS = new Map([
   ['stash', (args) => !['list', 'show'].includes(args[0])],
-  ['worktree', (args) => WORKTREE_WRITES.has(args[0])],
+  ['worktree', (args) => WORKTREE_WRITES.has(unglued(args[0]))],
+  ['submodule', (args) => unglued(args.find((a) => !a.startsWith('-'))) === 'update'],
   ['tag', (args) => !args.some((a) => a === '-l' || a === '--list') && args.some((a) => TAG_WRITES.has(a) || !a.startsWith('-'))],
   ['apply', (args) => args.includes('--apply') || !args.some((a) => APPLY_READS.has(a))],
   ['sparse-checkout', (args) => !['list', 'check-rules', '-h'].includes(args[0])],
@@ -38,13 +42,22 @@ const WRITES_BY_ARGS = new Map([
 ]);
 const writes = ({ sub, args }) => WRITES.has(sub) || (WRITES_BY_ARGS.has(sub) && WRITES_BY_ARGS.get(sub)(args));
 
-function callAt(tokens, at, limit = Infinity) {
+function callAt(tokens, at, limit = Infinity, valued = OPTION_WITH_VALUE) {
   let i = at + 1;
+  let attrSource = false;
   while (i < tokens.length && i <= at + limit && (tokens[i].startsWith('-') || REDIRECT.test(tokens[i]))) {
-    i += OPTION_WITH_VALUE.has(tokens[i]) || (REDIRECT.test(tokens[i]) && /[<>][&|]?$/.test(tokens[i])) ? 2 : 1;
+    attrSource = attrSource || tokens[i] === '--attr-source';
+    i += valued.has(tokens[i]) || (REDIRECT.test(tokens[i]) && /[<>][&|]?$/.test(tokens[i])) ? 2 : 1;
   }
-  // `push>/dev/null` is the verb with a redirect glued on.
-  return { sub: tokens[i] && tokens[i].replace(/(?<=.)[<>].*/, ''), args: tokens.slice(i + 1, i + 1 + limit) };
+  return { sub: unglued(tokens[i]), args: tokens.slice(i + 1, i + 1 + limit), attrSource };
+}
+
+// `--attr-source` takes the next word as its value, but the guard used to read that word as the
+// verb. That reading is kept beside the right one so that the guard never denies less than it did.
+const ATTR_SOURCE_VALUED = new Set([...OPTION_WITH_VALUE, '--attr-source']);
+function writesAt(tokens, at, limit) {
+  const call = callAt(tokens, at, limit);
+  return writes(call) || (call.attrSource && writes(callAt(tokens, at, limit, ATTR_SOURCE_VALUED)));
 }
 
 // The first reading this guard had: words split on spaces, one quote taken off each end. It is
@@ -76,13 +89,13 @@ function segmentWrites(segment) {
   }
   const tokens = raw.slice(i).map(bare);
   if (!tokens.length) return false;
-  if (isGit(tokens[0])) return writes(callAt(tokens, 0));
+  if (isGit(tokens[0])) return writesAt(tokens, 0);
   if (!RUNNERS.has(path.basename(tokens[0]))) return false;
   const words = tokens.flatMap((token) => token.split(/\s+/)).filter(Boolean);
   const git = words.findIndex((word) => isGit(word));
   const searching = (word) => !word.includes('=') && SEARCHERS.has(path.basename(word));
   if (git === -1 || callAt(words, git, ARG_LIMIT).sub === 'grep' || words.slice(1, git).some(searching)) return false;
-  const called = (list) => list.some((word, at) => isGit(word) && writes(callAt(list, at, ARG_LIMIT)));
+  const called = (list) => list.some((word, at) => isGit(word) && writesAt(list, at, ARG_LIMIT));
   if (called(tokens) || called(words)) return true;
   // Shell code in quotes loses where an option value ends once it is opened into words, so there
   // any write verb after a git word counts.
