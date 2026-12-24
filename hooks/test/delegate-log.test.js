@@ -21,7 +21,7 @@ test('parser takes the maximum usage per message id, not the sum of every line',
   assert.strictEqual(u.duration_ms, 10000);
 });
 
-test('parser handles a 5,000-line transcript in under 500 ms', () => {
+test('parser handles a 5,000-line transcript in under 500 ms of processor time', () => {
   const dir = mkTmpConfig();
   const file = path.join(dir, 'big.jsonl');
   const lines = [];
@@ -29,9 +29,11 @@ test('parser handles a 5,000-line transcript in under 500 ms', () => {
     lines.push(JSON.stringify({ type: 'assistant', timestamp: new Date(1e12 + i * 1000).toISOString(), message: { id: `m${i}`, model: 'claude-sonnet-5', content: [{ type: 'text', text: 'x'.repeat(200) }], usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 0 } } }));
   }
   fs.writeFileSync(file, lines.join('\n'));
-  const t0 = Date.now();
+  // Processor time, so a busy machine cannot fail this. It also misses time the parser spends waiting or in a child process.
+  const started = process.cpuUsage();
   const u = parseTranscriptUsage(file);
-  assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`);
+  const { user, system } = process.cpuUsage(started);
+  assert.ok(user + system < 5e5, `took ${(user + system) / 1000} ms of processor time`);
   assert.strictEqual(u.tokens.out, 10000);
 });
 
