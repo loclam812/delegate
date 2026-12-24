@@ -55,7 +55,7 @@ test('deny mode refuses a call without a model and does not reserve a spawn', ()
 });
 
 test('backstop asks on the 4th spawn; approving it raises the allowance by 3, so the 7th asks again', () => {
-  const dir = setup({ guardMode: 'deny', backstop: true });
+  const dir = setup({ guardMode: 'deny', backstop: true, initialAllowance: 3 });
   for (let i = 1; i <= 3; i += 1) assert.strictEqual(call(dir, withModel), null, `spawn ${i}`);
   const ask = call(dir, withModel, 's1', 'ask-4');
   assert.strictEqual(ask.permissionDecision, 'ask');
@@ -68,7 +68,7 @@ test('backstop asks on the 4th spawn; approving it raises the allowance by 3, so
 });
 
 test('a declined backstop ask raises nothing, so the retry asks again', () => {
-  const dir = setup({ guardMode: 'deny', backstop: true });
+  const dir = setup({ guardMode: 'deny', backstop: true, initialAllowance: 3 });
   for (let i = 1; i <= 3; i += 1) call(dir, withModel);
   assert.strictEqual(call(dir, withModel).permissionDecision, 'ask');
   assert.strictEqual(state(dir).allowance, 3);
@@ -84,7 +84,7 @@ test('a spawn that ran without an ask changes nothing on completion', () => {
 });
 
 test('warn mode + missing model: an ask combines the tier table and the backstop line', () => {
-  const dir = setup({ guardMode: 'warn', backstop: true });
+  const dir = setup({ guardMode: 'warn', backstop: true, initialAllowance: 3 });
   const noModel = { description: 'x', prompt: 'p' };
   for (let i = 1; i <= 3; i += 1) call(dir, noModel);
   const out = call(dir, noModel);
@@ -94,7 +94,7 @@ test('warn mode + missing model: an ask combines the tier table and the backstop
 });
 
 test('a parallel burst of 4 calls produces exactly one ask', async () => {
-  const dir = setup({ guardMode: 'deny', backstop: true });
+  const dir = setup({ guardMode: 'deny', backstop: true, initialAllowance: 3 });
   const one = () => new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir } });
     let out = '';
@@ -184,7 +184,7 @@ test('hooks.json runs the guard after an Agent call too, so an approved ask is c
 });
 
 test('approving several asks of one burst does not compound the allowance', () => {
-  const dir = setup({ guardMode: 'deny', backstop: true });
+  const dir = setup({ guardMode: 'deny', backstop: true, initialAllowance: 3 });
   for (let i = 1; i <= 3; i += 1) call(dir, withModel);
   for (const id of ['b4', 'b5', 'b6']) assert.strictEqual(call(dir, withModel, 's1', id).permissionDecision, 'ask');
   for (const id of ['b4', 'b5', 'b6']) ran(dir, id);

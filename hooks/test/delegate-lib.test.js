@@ -24,7 +24,7 @@ test('paths follow CLAUDE_CONFIG_DIR', () => {
 test('readConfig falls back to defaults and merges a partial file', () => {
   const dir = mkTmpConfig();
   const lib = freshLib(dir);
-  assert.deepStrictEqual(lib.readConfig(), { guardMode: 'warn', backstop: false, initialAllowance: 3, allowanceStep: 3, gitGuard: true });
+  assert.deepStrictEqual(lib.readConfig(), { guardMode: 'warn', backstop: false, initialAllowance: 4, allowanceStep: 3, gitGuard: true });
   fs.mkdirSync(path.join(dir, 'delegate'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'delegate', 'config.json'), '{"guardMode":"deny"}');
   assert.strictEqual(lib.readConfig().guardMode, 'deny');
@@ -115,7 +115,7 @@ test('state round-trips and defaults to the initial allowance', () => {
   const dir = mkTmpConfig();
   const lib = freshLib(dir);
   const cfg = lib.readConfig();
-  assert.deepStrictEqual(lib.readState('s1', cfg), { spawned: 0, allowance: 3 });
+  assert.deepStrictEqual(lib.readState('s1', cfg), { spawned: 0, allowance: 4 });
   lib.writeState('s1', { spawned: 2, allowance: 5 });
   assert.deepStrictEqual(lib.readState('s1', cfg), { spawned: 2, allowance: 5 });
 });
@@ -202,4 +202,11 @@ test('a Reviews line that points at work without a brief name counts as absent, 
 test('a blank link line never reads the next line of the brief', () => {
   const lib = freshLib(mkTmpConfig());
   assert.deepStrictEqual(lib.briefLinks('**Reviews:**\n\n**Retry of:**\n\n**Requirements:** same recipe as brief-1\n'), { reviews: null, retry_of: null });
+});
+
+test('a temp config directory is removed when the process that made it exits', () => {
+  const helpers = JSON.stringify(path.join(__dirname, 'helpers.js'));
+  const dir = execFileSync(process.execPath, ['-e', `process.stdout.write(require(${helpers}).mkTmpConfig())`], { encoding: 'utf8' });
+  assert.match(dir, /delegate-test-/);
+  assert.strictEqual(fs.existsSync(dir), false);
 });

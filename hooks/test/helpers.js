@@ -3,8 +3,13 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const created = [];
+process.on('exit', () => created.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
+
 function mkTmpConfig() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'delegate-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'delegate-test-'));
+  created.push(dir);
+  return dir;
 }
 
 function runNode(file, stdinText, env = {}) {
