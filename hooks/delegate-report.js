@@ -655,7 +655,9 @@ function renderCompare(result) {
     return `| ${key} | ${p.days.toFixed(1)} | $${(p.mainCost / p.days).toFixed(2)} | $${(p.subCost / p.days).toFixed(2)} | ${total ? ((p.subCost / total) * 100).toFixed(0) : '0'}% | ${(p.subCount / p.days).toFixed(2)} | ${med === null ? 'n/a' : `$${med.toFixed(2)}`} | ${familyShare(p.subCostByFamily)} |`;
   });
   const unpriced = [...new Set([...Object.keys(result.before.unpriced), ...Object.keys(result.after.unpriced)])];
+  const samples = ['before', 'after'].map((key) => `${key} ${result[key].subCosts.length} (${result[key].subCount - result[key].subCosts.length} left out)`);
   const lines = [header, sep, ...rows, ''];
+  lines.push(`Median $/subagent samples: ${samples.join(', ')}. A subagent with no recorded usage, or with a message from an unpriced model, is left out.`);
   lines.push(unpriced.length ? `Unpriced models seen: ${unpriced.join(', ')}` : 'Unpriced models seen: none');
   lines.push('', 'Caveat: not a controlled comparison — workload differs between periods; read it as a trend.');
   return lines.join('\n');
