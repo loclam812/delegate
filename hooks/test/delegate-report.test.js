@@ -762,3 +762,19 @@ test('compareUsage leaves a subagent with no known price out of the per-subagent
   assert.deepStrictEqual([after.subCosts, after.subCost], [[1], 2]);
   assert.deepStrictEqual(after.unpriced, { 'claude-future-9': 3 });
 });
+
+test('CLI --compare says how many subagents each median is over and how many it leaves out', () => {
+  const dir = mkTmpConfig();
+  const msg = (id, model, timestamp) => ({ type: 'assistant', timestamp, message: { id, model, usage: { output_tokens: 200000 } } });
+  const sub = (name, lines) => writeJsonl(path.join(dir, 'projects', 'p1', 's1', 'subagents', `agent-${name}.jsonl`), lines);
+  const [before, after] = ['2026-01-10T00:00:00Z', '2026-01-17T00:00:00Z'];
+  sub('a', [msg('a1', 'claude-haiku-4-5', before)]);
+  sub('a2', [msg('a2', 'claude-haiku-4-5', before)]);
+  sub('a3', [msg('a3', 'claude-future-9', before)]);
+  sub('b', [msg('b1', 'claude-haiku-4-5', after)]);
+  sub('c', [msg('c1', 'claude-future-9', after)]);
+  sub('d', [msg('d1', 'claude-haiku-4-5', after), msg('d2', 'claude-future-9', after)]);
+  sub('e', [{ type: 'user', timestamp: after, message: { role: 'user', content: 'x' } }]);
+  const r = spawnSync(process.execPath, [CLI, '--compare=2026-01-15'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: 'utf8' });
+  assert.match(r.stdout, /^Median \$\/subagent samples: before 2 \(1 left out\), after 1 \(3 left out\)\. A subagent with no recorded usage, or with a message from an unpriced model, is left out\.$/m);
+});
