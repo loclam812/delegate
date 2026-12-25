@@ -12,9 +12,10 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         node: [18, 24]
-        # One macOS job: GitHub often cancels them for lack of a runner, but some bugs show only there.
+        # One macOS job, because some bugs show only there. Intel, because GitHub cancelled most of the
+        # arm64 jobs that macos-latest asks for: it had no runner for them.
         include:
-          - os: macos-latest
+          - os: macos-26-intel
             node: 24
     runs-on: ${{ matrix.os }}
     steps:
