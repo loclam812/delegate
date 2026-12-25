@@ -92,9 +92,17 @@ test('read-only git and text that only mentions git pass', () => {
 });
 
 test('a long command line is checked fast', () => {
-  const started = Date.now();
-  run(`git ${'-c a=b '.repeat(2000)}status`);
-  assert.ok(Date.now() - started < 3000);
+  const dir = mkTmpConfig();
+  // The hook reports its own processor time as it exits: a clock around the spawn would count the
+  // wait for a busy machine as the hook's.
+  const reporter = path.join(dir, 'cpu.js');
+  fs.writeFileSync(reporter, "process.on('exit', () => { const { user, system } = process.cpuUsage(); require('fs').writeSync(2, `cpu=${user + system}`); });");
+  const payload = { hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's1', agent_id: 'a1', tool_input: { command: `git ${'-c a=b '.repeat(2000)}status` } };
+  const r = runNode(HOOK, JSON.stringify(payload), { CLAUDE_CONFIG_DIR: dir, NODE_OPTIONS: `--require ${JSON.stringify(reporter)}` });
+  assert.strictEqual(r.status, 0);
+  assert.strictEqual(r.stdout, '');
+  const micros = Number(/cpu=(\d+)/.exec(r.stderr)?.[1]);
+  assert.ok(micros < 3e6, `took ${micros / 1000} ms of processor time: ${r.stderr.slice(0, 200)}`);
 });
 
 // Set lookups stand in for time: the guard spends one on each option it skips, each verb it tries
