@@ -178,14 +178,19 @@ test('a protected file under another case is still protected for Write and Edit'
 });
 
 test('a very long path is judged quickly', () => {
-  const started = Date.now();
+  // Processor time, so a busy machine cannot fail this; the guard only computes, so nothing it does is left out.
+  const spent = (since) => {
+    const { user, system } = process.cpuUsage(since);
+    return (user + system) / 1000;
+  };
+  const started = process.cpuUsage();
   assert.strictEqual(guard.shellWrites(`touch ${'a/'.repeat(50000)}.claude/delegate/off`), true);
   assert.strictEqual(guard.shellWrites(`touch ${'a/'.repeat(50000)}.claude/elsewhere`), false);
   assert.strictEqual(guard.shellWrites(`cat x ${'$CLAUDE_CONFIG_DIR'.repeat(20000)} ; touch ${S}/off`), true);
-  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
-  const quotes = Date.now();
+  assert.ok(spent(started) < 3000, `took ${spent(started)} ms of processor time`);
+  const quotes = process.cpuUsage();
   assert.strictEqual(guard.shellWrites(`cp ${S}/off ${'$CLAUDE_CONFIG_DIR'.repeat(11)}${'"'.repeat(1000000)} ; touch ${S}/off`), true);
-  assert.ok(Date.now() - quotes < 500, `a run of quotes took ${Date.now() - quotes} ms`);
+  assert.ok(spent(quotes) < 500, `a run of quotes took ${spent(quotes)} ms of processor time`);
 });
 
 test('the denial says what to do when the command only reads or mentions the path', () => {

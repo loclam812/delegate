@@ -88,10 +88,29 @@ test('withLock gives up by elapsed time, however slow each attempt is', () => {
   const lib = freshLib(dir);
   const file = path.join(dir, 'x.json');
   fs.writeFileSync(`${file}.lock`, '');
-  const started = Date.now();
-  assert.throws(() => lib.withLock(file, () => 1, { waitMs: 100, delayMs: 60 }), /lock busy/);
-  const waited = Date.now() - started;
-  assert.ok(waited >= 100 && waited < 400, `waited ${waited} ms`);
+  // The test's own clock, moved only by the sleeps, makes each attempt 70 ms slow on any machine.
+  const { now } = Date;
+  const { wait } = Atomics;
+  let clock = now();
+  let reads = 0;
+  const sleeps = [];
+  Date.now = () => {
+    reads += 1;
+    if (reads > 100) throw new Error('withLock read the clock 100 times without giving up');
+    return clock;
+  };
+  Atomics.wait = (array, index, value, ms) => {
+    sleeps.push(ms);
+    clock += ms + 70;
+    return 'timed-out';
+  };
+  try {
+    assert.throws(() => lib.withLock(file, () => 1, { waitMs: 100, delayMs: 20 }), /lock busy/);
+  } finally {
+    Date.now = now;
+    Atomics.wait = wait;
+  }
+  assert.deepStrictEqual(sleeps, [20, 10]);
 });
 
 test('withLock outlasts a holder that keeps the lock for 1.5 s', () => {
